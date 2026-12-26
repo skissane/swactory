@@ -1,0 +1,272 @@
+[project]
+name = "swactory"
+version = "0.0.0"
+description = "Replace this sentence with a one-line description of the project."
+requires-python = ">=3.14"
+license = "MIT-0"
+license-files = ["LICENSE"]
+authors = [{ name = "Simon Kissane", email = "skissane@gmail.com" }]
+readme = "README.md"
+dependencies = [
+    "django>=6.1.4",
+    "django-ninja>=1.8.0",
+    "django-stubs-ext>=6.1.3",
+    "gunicorn>=27.0.1",
+    "pyjwt>=2.15.1",
+    "whitenoise>=6.12.0",
+]
+classifiers = [
+    "Framework :: Django",
+    "Programming Language :: Python :: 3",
+]
+
+[project.urls]
+Repository = "https://github.com/skissane/swactory"
+
+[project.scripts]
+swactory = "swactory.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# The package, named, as hatchling only finds one whose name matches the project's.
+[tool.hatch.build.targets.wheel]
+packages = ["src/swactory"]
+
+[dependency-groups]
+dev = [
+    { include-group = "repoutils" },
+    "coverage>=7.18.0",
+    "diff-cover>=12.0.0",
+    "jactionlint>=2.7.2",
+    "mypy>=2.5.0",
+    "pylint>=4.2.1",
+    "pyright>=1.1.414",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.8",
+    "djlint",
+    "django-stubs>=6.1.3",
+    "pytest-django>=4.14.0",
+]
+# Only repoutils, which CI jobs that hold write-capable tokens install alone.
+repoutils = [
+    "repoutils>=0.7.0",
+]
+# Playwright, for `just screenshots` and CI's take-screenshots action.
+screenshots = [
+    "playwright",
+]
+
+[tool.repoutils]
+default-branch = "main"
+# The optional repoutils features this project uses, which decide the standard justfile recipes and workflows.
+features = ["screenshots", "djlint"]
+
+# pyright isn't in `just check`, as it doesn't understand Django's model and
+# manager types the way django-stubs' mypy plugin does.
+[tool.repoutils.justfile]
+omit-dependencies = { check = ["pyright"] }
+
+[tool.repoutils.long-files]
+include = ["*.py"]
+limit = 600
+limits = { "tests/*" = 700 }
+
+# `just duplicate-code-check` fails on a block of more than this many lines
+# that's in two places. Lower it as the duplicates go, so new copies can't come back.
+[tool.repoutils.duplicate-code]
+min-similarity-lines = 20
+paths = ["src", "tests"]
+
+# The repository settings `repoutils repo-settings` checks or changes.
+[tool.repoutils.repo-settings]
+issues = true
+projects = false
+wiki = false
+discussions = false
+pull-requests = true
+merge-commit = { allow = false }
+squash-merge = { allow = true, title = "pr-title", message = "blank" }
+rebase-merge = { allow = false }
+allow-auto-merge = true
+allow-update-branch = true
+delete-branch-on-merge = true
+
+# The Actions settings `repoutils actions-settings` checks or changes. The
+# GITHUB_TOKEN stays read-only, as each job asks for what it needs.
+[tool.repoutils.actions-settings]
+allowed-actions = "all"
+default-token-permissions = "read"
+fork-pr-approval = "all-external-contributors"
+can-approve-pull-requests = false
+
+# The secrets `repoutils secrets` checks the repository has.
+[tool.repoutils.secrets]
+# ci.yml's post-screenshots job posts the screenshots with SCREENSHOTS_TOKEN.
+actions = ["CLAUDE_CODE_OAUTH_TOKEN", "SCREENSHOTS_TOKEN"]
+dependabot = ["DEPENDABOT_FIX_TOKEN"]
+# fix-push.yml pushes /autofix's commits to a PR's branch with this.
+environments.autofix = ["AUTOFIX_TOKEN"]
+# bump-uv.yml opens its PR, which changes workflows, with this.
+environments.uv-bump = ["UV_BUMP_TOKEN"]
+# bump-just.yml opens its PR with this.
+environments.just-bump = ["JUST_BUMP_TOKEN"]
+# dependabot-merge.yml syncs and merges Dependabot's PRs, which change
+# workflows, with this.
+environments.dependabot-merge = ["DEPENDABOT_MERGE_TOKEN"]
+
+# The variables `repoutils variables` checks the repository has, names only.
+# SECRETS_EXPORT_KEY is the key export-secrets.yml encrypts to (and ci.yml's
+# secrets-export job checks), as USER/SHA256:fingerprint. MACOS_CI set to
+# `false`, in any case, skips ci.yml's macOS tests, and any other value runs them.
+[tool.repoutils.variables]
+actions = ["MACOS_CI", "SECRETS_EXPORT_KEY"]
+
+[tool.repoutils.environments.autofix]
+deployment-branches = "selected"
+allowed-branches = ["main"]
+allowed-tags = []
+
+[tool.repoutils.environments.uv-bump]
+deployment-branches = "selected"
+allowed-branches = ["main"]
+allowed-tags = []
+
+[tool.repoutils.environments.just-bump]
+deployment-branches = "selected"
+allowed-branches = ["main"]
+allowed-tags = []
+
+[tool.repoutils.environments.dependabot-merge]
+deployment-branches = "selected"
+allowed-branches = ["main"]
+allowed-tags = []
+
+# The rulesets `repoutils rulesets` checks or creates. main changes only by a
+# squash-merged PR whose CI passed. Admins may bypass that for a PR, but
+# nobody can push to main directly or delete it.
+[tool.repoutils.rulesets.main]
+include = ["~DEFAULT_BRANCH"]
+bypass = [{ role = "admin", mode = "pull-request" }]
+
+[tool.repoutils.rulesets.main.rules]
+deletion = true
+non-fast-forward = true
+
+[tool.repoutils.rulesets.main.rules.pull-request]
+allowed-merge-methods = ["squash"]
+
+[tool.repoutils.rulesets.main.rules.required-status-checks]
+strict-required-status-checks-policy = true
+required-status-checks = [
+    # check-and-build fails unless every Linux test job succeeded, so they
+    # aren't named here. check-and-build doesn't wait for the macOS job.
+    { context = "test (macos-latest, 3.15)", app = "github-actions" },
+    { context = "check-and-build", app = "github-actions" },
+    { context = "coverage", app = "github-actions" },
+]
+
+# The issue and PR labels `repoutils labels` checks or creates;
+# .github/dependabot.yml applies two.
+[[tool.repoutils.labels]]
+name = "type:bug"
+color = "d73a4a"
+description = "Something behaves wrongly"
+
+[[tool.repoutils.labels]]
+name = "type:feature"
+color = "0e5a8a"
+description = "New capability"
+
+[[tool.repoutils.labels]]
+name = "type:improvement"
+color = "1d76db"
+description = "Makes something that already works better"
+
+[[tool.repoutils.labels]]
+name = "type:maintenance"
+color = "5319e7"
+description = "Refactors, dead code, CI, dependencies; no visible change"
+
+[[tool.repoutils.labels]]
+name = "type:docs"
+color = "0075ca"
+description = "Documentation only"
+
+[[tool.repoutils.labels]]
+name = "question"
+color = "d876e3"
+description = "Further information is requested"
+
+[[tool.repoutils.labels]]
+name = "dependencies"
+color = "0366d6"
+description = "Dependabot's dependency updates"
+
+# The issues that track what the next upgrade of repoutils needs, which
+# repoutils' `downstream upgrade-issues` opens.
+[[tool.repoutils.labels]]
+name = "upgrade:repoutils"
+color = "c5def5"
+description = "What the next upgrade of repoutils needs"
+
+# Refuse uv versions older than CI's, which may resolve or write uv.lock differently.
+# Keep in step with the setup-uv `version` in .github/workflows.
+[tool.uv]
+required-version = ">=0.13.7"
+# Development (the dev group's wheels in uv.lock) is supported on macOS and
+# Linux x86_64/aarch64 only. `repoutils check-lock-platforms` checks uv.lock keeps to these.
+environments = [
+    "sys_platform == 'darwin'",
+    "sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["B", "C4", "E", "F", "W", "I", "PERF", "RUF", "SIM", "UP", "PGH004", "PLC0415", "PLW1514"]
+# PLW1514 (`open` and `Path.read_text` without an `encoding`) is in preview.
+# explicit-preview-rules keeps preview to the rules selected by their full code.
+preview = true
+explicit-preview-rules = true
+
+[tool.mypy]
+files = ["src", "tests"]
+strict = true
+mypy_path = "src"
+explicit_package_bases = true
+warn_unreachable = true
+plugins = ["mypy_django_plugin.main"]
+
+[tool.django-stubs]
+django_settings_module = "swactory.settings"
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.14"
+typeCheckingMode = "strict"
+extraPaths = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = ["error"]
+DJANGO_SETTINGS_MODULE = "swactory.settings"
+
+[tool.coverage.run]
+source = ["swactory"]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+skip_empty = true
+
+[tool.coverage.xml]
+output = "coverage.xml"
+
+# `just templates-lint` and `just templates-fmt` run djlint on the project's templates.
+[tool.djlint]
+profile = "django"

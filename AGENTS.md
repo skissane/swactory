@@ -1,0 +1,37 @@
+# AGENTS.md
+
+This file gives guidance to AI coding assistants that work on this repository.
+
+`CLAUDE.md` is a symbolic link to this file, so edit `AGENTS.md` itself.
+Where `CLAUDE.md` is a copy instead, as on Windows without Developer Mode, copy `AGENTS.md` over it after each change.
+
+This file and `README.md` are written one sentence per line, which `just sentence-per-line-check` checks.
+
+## What this is
+
+Replace this sentence with a one-line description of the project.
+
+## Layout
+
+- `src/swactory/` is the package.
+  It's a Django project, with its settings in `settings.py`, its URLs in `urls.py` and its API, made with django-ninja, in `api.py`.
+- `src/swactory/core/` is its first Django app.
+- `manage.py` runs Django's management commands, as does the `swactory` command.
+- `tests/` holds the tests, which `just test` runs.
+- `justfile` holds the recipes that CI runs, which `just --list` lists.
+- `.github/workflows/` holds the GitHub Actions workflows.
+
+## Commands
+
+Run `just ci` before you open a pull request.
+It runs `just check`, the tests and the coverage report, as CI does.
+`just fix` reformats the code and fixes what it can of what `just check` finds.
+
+The code is type-checked with mypy in strict mode, with the django-stubs plugin, so new code needs full type annotations.
+`just check` doesn't run pyright, as pyright doesn't understand Django's model and manager types.
+A warning in a test fails it.
+
+The settings read the secret key, `DEBUG` and the allowed hosts from the environment variables that `settings.py` describes, so never commit a secret.
+The tests set their own values in `tests/conftest.py`.
+
+Most of the checks come from [repoutils](https://github.com/sjktools/repoutils), whose settings are in `[tool.repoutils]` in `pyproject.toml`.
