@@ -18,7 +18,7 @@ class PortfolioRepositoryInline(admin.TabularInline[PortfolioRepository, Portfol
 
     model = PortfolioRepository
     form = PortfolioRepositoryForm
-    extra = 3
+    extra = 0
     verbose_name = "repository"
     verbose_name_plural = "repositories"
 
