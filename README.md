@@ -42,6 +42,7 @@ For that it needs a token, in `SWACTORY_GITHUB_TOKEN` or in a file that `SWACTOR
 Without one, it checks only that the name looks right.
 A fine-grained token needs only read access to metadata, but it covers just one owner's repositories and public ones.
 For private repositories of several owners, use a classic token with the `repo` scope, though that can also write to them.
+Staff can see what GitHub says about the token on the GitHub page.
 Workers don't use this token, so a worker's own login must be able to see the repository too.
 
 The home page lists the jobs, and links to the form that submits one.

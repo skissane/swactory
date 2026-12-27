@@ -14,6 +14,7 @@ def pytest_configure() -> None:
     settings.DEBUG = False
     settings.ALLOWED_HOSTS = ["testserver"]
     settings.GITHUB_TOKEN = ""
+    settings.GITHUB_TOKEN_FILE = ""
 
 
 @pytest.fixture(scope="session", autouse=True)

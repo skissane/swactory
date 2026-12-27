@@ -87,6 +87,9 @@ tbody tr { border-top: 1px solid var(--line); }
 dl.facts { display: flex; flex-wrap: wrap; gap: .75rem 2.5rem; margin: 0; }
 .facts dt { color: var(--muted); font-size: .85rem; }
 .facts dd { margin: 0; overflow-wrap: anywhere; }
+dl.facts-list { display: grid; grid-template-columns: max-content 1fr; gap: .6rem 1.5rem; }
+.facts-list dt { line-height: 1.75; }
+code { font: .9em var(--mono); }
 .note { margin: 1rem 0 0; }
 
 .log, .result {

@@ -13,6 +13,7 @@ from typing import override
 import pytest
 from django.db import connection
 from django.test import Client
+from django.utils.html import strip_tags
 from pytest_django import Settings
 
 from swactory.core import github
@@ -28,6 +29,7 @@ class FakeGitHub(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.url = f"http://127.0.0.1:{self.server_port}"
         self.requests: list[tuple[str, str | None]] = []
+        self.headers: dict[str, str] = {}
         self.answers: dict[str, tuple[int, str]] = {
             "/repos/owner/repo": (200, json.dumps({"full_name": "Owner/Repo"})),
             "/repos/owner/old": (301, f"{self.url}/repositories/1"),
@@ -45,6 +47,8 @@ class _Handler(BaseHTTPRequestHandler):
         if status == 301:
             self.send_header("Location", body)
             body = ""
+        for name, value in self.server.headers.items():
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body.encode())
@@ -126,7 +130,9 @@ def test_no_transaction_waits_for_github(admin_client: Client, monkeypatch: pyte
         (401, '{"message": "Bad credentials"}', "GitHub doesn't accept the controller's token."),
         (403, '{"message": "API rate limit exceeded"}', "GitHub answered with HTTP 403: API rate limit exceeded"),
         (502, "<html>", "GitHub answered with HTTP 502."),
-        (200, "[]", "GitHub's answer isn't about a repository."),
+        (200, "[]", "GitHub's answer isn't a JSON object."),
+        (200, "{}", "GitHub's answer isn't about a repository."),
+        (200, "<html>", "GitHub's answer isn't JSON."),
         # The token mustn't go to another server.
         (301, "http://127.0.0.1:1/", "GitHub answered with HTTP 301."),
     ],
@@ -168,3 +174,66 @@ def test_the_tokens_setting(tmp_path: Path) -> None:
     assert token() == ""
     assert token(SWACTORY_GITHUB_TOKEN="from-a-variable") == "from-a-variable"
     assert token(SWACTORY_GITHUB_TOKEN="x", SWACTORY_GITHUB_TOKEN_FILE=str(file)) == "from-a-file"
+
+
+def token_page(client: Client) -> str:
+    """The text of the page about the token, on one line."""
+    return " ".join(strip_tags(client.get("/github/").content.decode()).split())
+
+
+def test_the_token_page(admin_client: Client, fake: FakeGitHub, settings: Settings) -> None:
+    settings.GITHUB_TOKEN = "ghp_secret"
+    fake.answers["/user"] = (200, json.dumps({"login": "simon", "name": "<b>Simon</b>"}))
+    fake.headers = {
+        "X-OAuth-Scopes": "read:org, repo",
+        "GitHub-Authentication-Token-Expiration": "2030-01-31 09:30:00 UTC",
+        "X-RateLimit-Limit": "5000",
+        "X-RateLimit-Remaining": "4988",
+        "X-RateLimit-Reset": "1893501900",
+    }
+    page = token_page(admin_client)
+    for text in (
+        "Status Working",
+        "simon (&lt;b&gt;Simon&lt;/b&gt;)",
+        "Kind Personal access token (classic)",
+        "variable SWACTORY_GITHUB_TOKEN",
+        "Expires 31 Jan 2030 09:30 UTC",
+        "4988 of 5000 an hour Count resets 1 Jan 2030 12:45 UTC",
+    ):
+        assert text in page
+    assert "Scopes read:org, repo Expires" in page
+    assert "ghp_secret" not in admin_client.get("/github/").content.decode()
+
+    fake.headers = {"GitHub-Authentication-Token-Expiration": "2030-01-31 09:30:00 -0800"}
+    settings.GITHUB_TOKEN_FILE = "/etc/token"
+    page = token_page(admin_client)
+    assert "Scopes None Without the repo scope, it can&#x27;t see private repositories." in page.replace("'", "&#x27;")
+    assert "Expires 31 Jan 2030 17:30 UTC" in page
+    assert "The file /etc/token" in page
+    assert "Requests left" not in page
+
+    fake.headers = {"X-OAuth-Scopes": "", "X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "1"}
+    settings.GITHUB_TOKEN = "github_pat_secret"
+    page = token_page(admin_client)
+    assert "list what this kind of token can do" in page
+    assert "GitHub gives no expiry date" in page
+    assert "1 of 5000 an hour" in page
+
+
+def test_the_token_page_when_the_token_doesnt_work(admin_client: Client, fake: FakeGitHub) -> None:
+    fake.answers["/user"] = (401, "{}")
+    page = token_page(admin_client)
+    assert "Not working GitHub doesn&#x27;t accept the controller&#x27;s token. Kind Unknown kind of token" in page
+    fake.answers["/user"] = (200, "{}")
+    assert "Not working GitHub&#x27;s answer about the token isn&#x27;t as expected" in token_page(admin_client)
+
+
+def test_the_token_page_without_a_token(admin_client: Client) -> None:
+    assert "The controller has no token" in token_page(admin_client)
+
+
+@pytest.mark.usefixtures("user")
+def test_only_staff_can_see_the_token_page(client: Client) -> None:
+    client.login(username="simon", password="a password only for the tests")
+    assert client.get("/github/").status_code == 403
+    assert 'href="/github/"' not in client.get("/").content.decode()

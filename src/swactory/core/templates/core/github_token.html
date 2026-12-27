@@ -1,0 +1,83 @@
+{% extends "core/base.html" %}
+{% block title %}GitHub - swactory{% endblock title %}
+{% block content %}
+    <div class="title">
+        <h1>GitHub</h1>
+    </div>
+    <p class="muted">
+        The controller uses this token to check that a repository exists before adding it to a portfolio. Workers use their own logins.
+    </p>
+    {% if has_token %}
+        <section class="panel">
+            <dl class="facts facts-list">
+                <dt>Status</dt>
+                <dd>
+                    {% if info %}
+                        <span class="status status-succeeded">Working</span>
+                    {% else %}
+                        <span class="status status-failed">Not working</span>
+                        <div>{{ error }}</div>
+                    {% endif %}
+                </dd>
+                {% if info %}
+                    <dt>Account</dt>
+                    <dd>
+                        <a href="https://github.com/{{ info.login }}">{{ info.login }}</a>
+                        {% if info.name %}({{ info.name }}){% endif %}
+                    </dd>
+                {% endif %}
+                <dt>Kind</dt>
+                <dd>
+                    {{ kind }}
+                </dd>
+                <dt>Read from</dt>
+                <dd>
+                    {% if file %}
+                        The file <code>{{ file }}</code>
+                    {% else %}
+                        The environment variable <code>SWACTORY_GITHUB_TOKEN</code>
+                    {% endif %}
+                </dd>
+                {% if info %}
+                    <dt>Scopes</dt>
+                    <dd>
+                        {% if info.scopes is None %}
+                            GitHub doesn't list what this kind of token can do.
+                        {% else %}
+                            {% if info.scopes %}<code>{{ info.scopes|join:", " }}</code>{% else %}None{% endif %}
+                            {% if "repo" not in info.scopes %}
+                                <div class="muted">Without the <code>repo</code> scope, it can't see private repositories.</div>
+                            {% endif %}
+                        {% endif %}
+                    </dd>
+                    <dt>Expires</dt>
+                    <dd>
+                        {% if info.expires %}
+                            {% include "core/_time.html" with time=info.expires %}
+                        {% else %}
+                            GitHub gives no expiry date
+                        {% endif %}
+                    </dd>
+                    {% if info.limit and info.remaining %}
+                        <dt>Requests left</dt>
+                        <dd>
+                            {{ info.remaining }} of {{ info.limit }} an hour
+                        </dd>
+                        {% if info.resets %}
+                            <dt>Count resets</dt>
+                            <dd>
+                                {% include "core/_time.html" with time=info.resets %}
+                            </dd>
+                        {% endif %}
+                    {% endif %}
+                {% endif %}
+            </dl>
+        </section>
+    {% else %}
+        <p class="empty">
+            The controller has no token, so it checks only that a repository's name looks right.
+            <br>
+            To give it one, set <code>SWACTORY_GITHUB_TOKEN</code> or <code>SWACTORY_GITHUB_TOKEN_FILE</code> and restart it.
+        </p>
+    {% endif %}
+{% endblock content %}

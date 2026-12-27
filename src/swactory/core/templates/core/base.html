@@ -28,7 +28,11 @@
                            {% if name == "portfolios" %}aria-current="page"{% endif %}>Portfolios</a>
                         <a href="{% url 'workers' %}"
                            {% if name == "workers" %}aria-current="page"{% endif %}>Workers</a>
-                        {% if user.is_staff %}<a href="{% url 'admin:index' %}">Admin</a>{% endif %}
+                        {% if user.is_staff %}
+                            <a href="{% url 'github_token' %}"
+                               {% if name == "github_token" %}aria-current="page"{% endif %}>GitHub</a>
+                            <a href="{% url 'admin:index' %}">Admin</a>
+                        {% endif %}
                     </nav>
                 {% endwith %}
                 <form method="post" action="{% url 'logout' %}">

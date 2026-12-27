@@ -28,10 +28,10 @@ DEBUG = os.environ.get("DJANGO_DEBUG", "").lower() == "true"
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "") or (read_or_create(Path("secret_key")) if DEBUG else "")
 ALLOWED_HOSTS = [host.strip() for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if host.strip()]
 
-_github_token_file = os.environ.get("SWACTORY_GITHUB_TOKEN_FILE", "")
+GITHUB_TOKEN_FILE = os.environ.get("SWACTORY_GITHUB_TOKEN_FILE", "")
 GITHUB_TOKEN = (
-    Path(_github_token_file).read_text(encoding="utf-8")
-    if _github_token_file
+    Path(GITHUB_TOKEN_FILE).read_text(encoding="utf-8")
+    if GITHUB_TOKEN_FILE
     else os.environ.get("SWACTORY_GITHUB_TOKEN", "")
 ).strip()
 

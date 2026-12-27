@@ -5,6 +5,8 @@ import json
 import urllib.error
 import urllib.request
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import IO, Any, override
 
 from django.conf import settings
@@ -12,9 +14,37 @@ from django.conf import settings
 API_URL = "https://api.github.com"
 TIMEOUT = 10.0
 
+_KINDS = {
+    "ghp_": "Personal access token (classic)",
+    "github_pat_": "Personal access token (fine-grained)",
+    "gho_": "OAuth token, as `gh auth login` makes",
+    "ghu_": "GitHub App token for a user",
+    "ghs_": "GitHub App token for an installation",
+}
+_PREFIXES_WITH_SCOPES = ("ghp_", "gho_")
+
 
 class AccessError(Exception):
     """GitHub couldn't be asked, or didn't answer the question."""
+
+
+class NotFoundError(AccessError):
+    """There's nothing there, or nothing that the token can see."""
+
+
+@dataclass(frozen=True)
+class TokenInfo:
+    """What GitHub says about the controller's token."""
+
+    login: str
+    name: str
+    # None for a kind of token that has permissions instead, which GitHub doesn't list.
+    scopes: list[str] | None
+    expires: datetime | None
+    # The requests that GitHub allows in an hour, and how many are left until it resets the count.
+    limit: str | None
+    remaining: str | None
+    resets: datetime | None
 
 
 class _RedirectsInApi(urllib.request.HTTPRedirectHandler):
@@ -46,10 +76,10 @@ def _refusal(error: urllib.error.HTTPError) -> str:
     return f"GitHub answered with HTTP {error.code}{f': {message}' if message else '.'}"
 
 
-def full_name(repository: str) -> str | None:
-    """The name, in lower case, that GitHub now knows repository by, or None if the token can't see it."""
+def _get(path: str) -> tuple[dict[str, Any], http.client.HTTPMessage]:
+    """The JSON object at path in the API, and the answer's headers."""
     request = urllib.request.Request(
-        f"{API_URL}/repos/{repository}",
+        f"{API_URL}/{path}",
         headers={
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {settings.GITHUB_TOKEN}",
@@ -59,16 +89,57 @@ def full_name(repository: str) -> str | None:
     try:
         with urllib.request.build_opener(_RedirectsInApi).open(request, timeout=TIMEOUT) as response:
             answer: Any = json.load(response)
-            return str(answer["full_name"]).lower()
+            headers: http.client.HTTPMessage = response.headers
     except urllib.error.HTTPError as e:
         with e:
-            if e.code == 404:
-                return None
-            raise AccessError(_refusal(e)) from e
+            raise (NotFoundError if e.code == 404 else AccessError)(_refusal(e)) from e
     except (OSError, http.client.HTTPException) as e:
         raise AccessError(f"GitHub can't be reached: {e}") from e
-    except (ValueError, KeyError, TypeError) as e:
-        raise AccessError("GitHub's answer isn't about a repository.") from e
+    except ValueError as e:
+        raise AccessError("GitHub's answer isn't JSON.") from e
+    if not isinstance(answer, dict):
+        raise AccessError("GitHub's answer isn't a JSON object.")
+    return answer, headers
+
+
+def token_kind() -> str:
+    """What kind of token the controller has, which its prefix tells."""
+    return next(
+        (kind for prefix, kind in _KINDS.items() if settings.GITHUB_TOKEN.startswith(prefix)), "Unknown kind of token"
+    )
+
+
+def token_info() -> TokenInfo:
+    """What GitHub says about the controller's token."""
+    user, headers = _get("user")
+    scopes = [scope.strip() for scope in headers.get("X-OAuth-Scopes", "").split(",") if scope.strip()]
+    expires = headers.get("GitHub-Authentication-Token-Expiration")
+    resets = headers.get("X-RateLimit-Reset")
+    try:
+        return TokenInfo(
+            login=str(user["login"]),
+            name=str(user.get("name") or ""),
+            # An empty list says nothing about the kinds of token that have permissions instead.
+            scopes=scopes if scopes or settings.GITHUB_TOKEN.startswith(_PREFIXES_WITH_SCOPES) else None,
+            # GitHub ends the time with UTC or an offset.
+            expires=datetime.strptime(expires.replace("UTC", "+0000"), "%Y-%m-%d %H:%M:%S %z") if expires else None,
+            limit=headers.get("X-RateLimit-Limit"),
+            remaining=headers.get("X-RateLimit-Remaining"),
+            resets=datetime.fromtimestamp(int(resets), UTC) if resets else None,
+        )
+    except (KeyError, ValueError) as e:
+        raise AccessError(f"GitHub's answer about the token isn't as expected: {e}") from e
+
+
+def full_name(repository: str) -> str | None:
+    """The name, in lower case, that GitHub now knows repository by, or None if the token can't see it."""
+    try:
+        answer, _ = _get(f"repos/{repository}")
+    except NotFoundError:
+        return None
+    if not isinstance(name := answer.get("full_name"), str):
+        raise AccessError("GitHub's answer isn't about a repository.")
+    return name.lower()
 
 
 def find_problems(repositories: Iterable[str]) -> dict[str, str]:
