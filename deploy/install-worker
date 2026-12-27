@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Installs a worker as this user's systemd service, or upgrades it to what the checkout now holds.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+config="$HOME/.config/swactory/worker.env"
+units="$HOME/.config/systemd/user"
+
+if [[ $EUID -eq 0 ]]; then
+    echo "Run this as the user whose agents and gh the worker should use, not as root." >&2
+    exit 1
+fi
+
+uv sync --project "$root" --frozen --no-dev
+
+if [[ ! -e $config ]]; then
+    read -r -p "The controller's URL: " controller
+    read -r -s -p "The worker's token: " token
+    echo
+    mkdir -p "$(dirname "$config")"
+    (
+        umask 077
+        cat >"$config" <<EOF
+SWACTORY_CONTROLLER=$controller
+SWACTORY_WORKER_TOKEN=$token
+# --isolate runs agents in microVMs. --on-host runs them on this machine, with your credentials.
+SWACTORY_WORKER_OPTIONS=--isolate
+EOF
+    )
+    echo "Made $config."
+fi
+
+mkdir -p "$units"
+sed "s|@ROOT@|$root|g" "$root/deploy/swactory-worker.service" >"$units/swactory-worker.service"
+systemctl --user daemon-reload
+systemctl --user enable swactory-worker.service
+systemctl --user restart swactory-worker.service
+echo "The worker has started. See its log with: journalctl --user -u swactory-worker -f"

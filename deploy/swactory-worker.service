@@ -1,0 +1,20 @@
+# A worker, as a user's own service, so that it has that user's agents and gh.
+# install-worker replaces @ROOT@ with the checkout's path.
+[Unit]
+Description=swactory worker
+
+[Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Sets SWACTORY_CONTROLLER, SWACTORY_WORKER_TOKEN and SWACTORY_WORKER_OPTIONS.
+EnvironmentFile=%h/.config/swactory/worker.env
+ExecStart=@ROOT@/.venv/bin/swactory worker --controller ${SWACTORY_CONTROLLER} $SWACTORY_WORKER_OPTIONS
+# Signals only the worker, which stops repoutils with SIGINT. SIGTERM would
+# leave repoutils' agent running, and is what the default sends to both.
+KillMode=mixed
+# The worker gives its jobs about a minute to stop, and reports them.
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

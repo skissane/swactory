@@ -9,7 +9,7 @@ This file and `README.md` are written one sentence per line, which `just sentenc
 
 ## What this is
 
-Replace this sentence with a one-line description of the project.
+A web controller, and workers that run AI coding agents on GitHub issues and pull requests.
 
 ## Layout
 
@@ -28,6 +28,7 @@ Replace this sentence with a one-line description of the project.
 - `manage.py` runs Django's management commands, as does the `swactory` command, which also runs the worker.
 - `tests/` holds the tests, which `just test` runs.
 - `scripts/screenshots.py` takes the screenshots of each page that CI posts to a pull request, so add new pages to it.
+- `deploy/` holds the systemd units and the scripts that install them, which `docs/deployment.md` describes.
 - `justfile` holds the recipes that CI runs, which `just --list` lists.
 - `.github/workflows/` holds the GitHub Actions workflows.
 

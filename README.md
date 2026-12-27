@@ -1,6 +1,10 @@
 # swactory
 
-Replace this sentence with a one-line description of the project.
+A web controller, and workers that run AI coding agents on GitHub issues and pull requests.
+The agents plan issues, implement them and review pull requests, with [repoutils](https://github.com/sjktools/repoutils).
+You submit a job in a browser, watch its log as it runs, and read its result.
+
+[docs/deployment.md](docs/deployment.md) describes how to run it for real, and the rest of this page how to develop it.
 
 ## Development
 
@@ -71,9 +75,6 @@ These options belong to the worker's owner, so the controller can't change them.
 A controller on another machine needs an `https` URL, unless you pass `--allow-http`.
 The worker keeps what it hasn't sent in its own SQLite database, so it loses nothing while the controller is down.
 Ctrl-C stops its jobs, reports them as failed, and then stops the worker.
-
-In production, gunicorn serves `swactory.wsgi`, with `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS` set.
-`swactory collectstatic` first gathers the static files that it serves.
 
 [AGENTS.md](AGENTS.md) gives the conventions that every change follows.
 

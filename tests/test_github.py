@@ -159,21 +159,22 @@ def test_without_a_token_only_the_name_is_checked(admin_client: Client, fake: Fa
     assert fake.requests == []
 
 
-def test_the_tokens_setting(tmp_path: Path) -> None:
+def test_the_settings_from_the_environment(tmp_path: Path) -> None:
     """The settings are read in another process, as this one's are already made."""
     file = tmp_path / "token"
     file.write_text("from-a-file\n")
-    command = [sys.executable, "-c", "from swactory import settings; print(settings.GITHUB_TOKEN)"]
-    environ = {k: v for k, v in os.environ.items() if not k.startswith("SWACTORY_")} | {"DJANGO_SECRET_KEY": "x"}
+    code = "from swactory import settings; print([settings.GITHUB_TOKEN, settings.SESSION_COOKIE_SECURE])"
+    command = [sys.executable, "-c", code]
+    environ = {k: v for k, v in os.environ.items() if not k.startswith(("SWACTORY_", "DJANGO_"))}
 
-    def token(**variables: str) -> str:
+    def read(**variables: str) -> str:
         return subprocess.run(
             command, env=environ | variables, capture_output=True, text=True, check=True, timeout=60
         ).stdout.strip()
 
-    assert token() == ""
-    assert token(SWACTORY_GITHUB_TOKEN="from-a-variable") == "from-a-variable"
-    assert token(SWACTORY_GITHUB_TOKEN="x", SWACTORY_GITHUB_TOKEN_FILE=str(file)) == "from-a-file"
+    assert read() == "['', False]"
+    assert read(SWACTORY_GITHUB_TOKEN="from-a-variable", DJANGO_HTTPS="True") == "['from-a-variable', True]"
+    assert read(SWACTORY_GITHUB_TOKEN="x", SWACTORY_GITHUB_TOKEN_FILE=str(file)) == "['from-a-file', False]"
 
 
 def token_page(client: Client) -> str:

@@ -1,7 +1,7 @@
 [project]
 name = "swactory"
 version = "0.0.0"
-description = "Replace this sentence with a one-line description of the project."
+description = "A web controller, and workers that run AI coding agents on GitHub issues and pull requests"
 requires-python = ">=3.14"
 license = "MIT-0"
 license-files = ["LICENSE"]

@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs one of the controller's management commands with the service's user and settings,
+# such as: sudo deploy/manage worker_token my-worker
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+exec systemd-run --quiet --collect --wait --pipe --uid=swactory \
+    --property=WorkingDirectory=/var/lib/swactory \
+    --property=EnvironmentFile=/etc/swactory/controller.env \
+    --setenv=DJANGO_DATABASE=/var/lib/swactory/db.sqlite3 \
+    "$root/.venv/bin/swactory" "$@"

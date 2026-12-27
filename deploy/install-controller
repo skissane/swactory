@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Installs the controller as a systemd service, or upgrades it to what the checkout now holds.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+config=/etc/swactory/controller.env
+
+if [[ $EUID -ne 0 ]]; then
+    echo "Run this as root, with sudo." >&2
+    exit 1
+fi
+case "$root" in
+    /home/* | /root/*)
+        echo "Move the checkout out of $root, such as to /opt/swactory, as the service can't read home directories." >&2
+        exit 1
+        ;;
+esac
+
+# uv would otherwise put Python in root's home directory, which the service can't read.
+export UV_PYTHON_INSTALL_DIR="$root/.python"
+uv sync --project "$root" --frozen --no-dev --managed-python
+
+if ! id swactory >/dev/null 2>&1; then
+    useradd --system --home-dir /var/lib/swactory --shell /usr/sbin/nologin swactory
+fi
+
+if [[ ! -e $config ]]; then
+    install -d -m 0755 /etc/swactory
+    key="$("$root/.venv/bin/python" -c 'import secrets; print(secrets.token_urlsafe(50))')"
+    (
+        umask 077
+        cat >"$config" <<EOF
+DJANGO_SECRET_KEY=$key
+# The names that browsers and workers reach the controller by, separated by commas.
+DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
+# Set this once an HTTPS proxy is in front, so that browsers send cookies only over HTTPS.
+#DJANGO_HTTPS=true
+# Lets the controller check that repositories exist.
+#SWACTORY_GITHUB_TOKEN=
+EOF
+    )
+    echo "Made $config."
+fi
+
+sed "s|@ROOT@|$root|g" "$root/deploy/swactory.service" >/etc/systemd/system/swactory.service
+systemctl daemon-reload
+systemctl enable swactory.service
+systemctl restart swactory.service
+"$root/deploy/manage" ensure_superuser
+echo "The controller has started. See its log with: journalctl -u swactory -f"

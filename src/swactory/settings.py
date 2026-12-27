@@ -8,6 +8,8 @@ no secret is committed:
   once and kept in `secret_key` in the current directory.
 - DJANGO_DEBUG set to `true`, in any case, turns DEBUG on.
 - DJANGO_ALLOWED_HOSTS is a comma-separated list of the host names to serve.
+- DJANGO_HTTPS set to `true`, in any case, makes browsers send cookies only over
+  HTTPS, for a server that's behind an HTTPS proxy.
 - SWACTORY_GITHUB_TOKEN is the token that the controller calls the GitHub API
   with, and SWACTORY_GITHUB_TOKEN_FILE is a file to read it from instead.
   Without one, it doesn't check that repositories exist.
@@ -27,6 +29,9 @@ django_stubs_ext.monkeypatch()
 DEBUG = os.environ.get("DJANGO_DEBUG", "").lower() == "true"
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "") or (read_or_create(Path("secret_key")) if DEBUG else "")
 ALLOWED_HOSTS = [host.strip() for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if host.strip()]
+
+# gunicorn believes X-Forwarded-Proto from a proxy on this machine, so Django needs no setting for that.
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = os.environ.get("DJANGO_HTTPS", "").lower() == "true"
 
 GITHUB_TOKEN_FILE = os.environ.get("SWACTORY_GITHUB_TOKEN_FILE", "")
 GITHUB_TOKEN = (
