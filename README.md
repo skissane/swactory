@@ -25,6 +25,14 @@ uv run python manage.py runserver
 
 Every page needs a login, except the login page itself and `/api/health`.
 
+A worker calls the API under `/api/worker/` with its own token, which you make in the admin, or with this command:
+
+```sh
+uv run python manage.py worker_token my-worker
+```
+
+The token is shown only once, and running the command again replaces it, or with `--revoke` takes it away.
+
 In production, gunicorn serves `swactory.wsgi`, with `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS` set.
 
 [AGENTS.md](AGENTS.md) gives the conventions that every change follows.

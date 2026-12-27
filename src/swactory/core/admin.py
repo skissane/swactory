@@ -2,16 +2,46 @@
 
 from typing import override
 
-from django.contrib import admin
-from django.http import HttpRequest
+from django.contrib import admin, messages
+from django.db.models import QuerySet
+from django.http import HttpRequest, HttpResponse
+from django.template.response import TemplateResponse
+from django.utils.cache import add_never_cache_headers
 
+from swactory.core import worker_tokens
 from swactory.core.models import Job, Worker
 
 
 @admin.register(Worker)
 class WorkerAdmin(admin.ModelAdmin[Worker]):
-    list_display = ("name", "enabled", "last_seen_at")
-    readonly_fields = ("created_at", "last_seen_at")
+    list_display = ("name", "enabled", "has_token", "last_seen_at")
+    readonly_fields = ("created_at", "last_seen_at", "has_token")
+    actions = ("issue_token", "revoke_tokens")
+
+    @admin.display(boolean=True, description="Has a token")
+    def has_token(self, worker: Worker) -> bool:
+        return worker.token_hash is not None
+
+    @admin.action(description="Issue a new token for the selected worker", permissions=["change"])
+    def issue_token(self, request: HttpRequest, queryset: QuerySet[Worker]) -> HttpResponse | None:
+        if len(queryset) != 1:
+            self.message_user(request, "Select one worker to issue a token for.", messages.ERROR)
+            return None
+        worker = queryset[0]
+        context = {
+            **self.admin_site.each_context(request),
+            "title": "New worker token",
+            "worker": worker,
+            "token": worker_tokens.issue(worker),
+        }
+        response = TemplateResponse(request, "admin/core/worker/token.html", context)
+        add_never_cache_headers(response)
+        return response
+
+    @admin.action(description="Revoke the selected workers' tokens", permissions=["change"])
+    def revoke_tokens(self, request: HttpRequest, queryset: QuerySet[Worker]) -> None:
+        revoked = sum(worker_tokens.revoke(worker) for worker in queryset)
+        self.message_user(request, f"Tokens revoked: {revoked}.")
 
 
 @admin.register(Job)

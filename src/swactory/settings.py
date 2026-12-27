@@ -14,6 +14,8 @@ from pathlib import Path
 
 import django_stubs_ext
 
+from swactory.protocol import MAX_REQUEST_BYTES
+
 # Lets the classes that django-stubs makes generic, such as QuerySet, take type arguments at run time.
 django_stubs_ext.monkeypatch()
 
@@ -43,6 +45,9 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+
+# Room for a worker's largest update: a full batch of log lines, and a result.
+DATA_UPLOAD_MAX_MEMORY_SIZE = MAX_REQUEST_BYTES
 
 ROOT_URLCONF = "swactory.urls"
 WSGI_APPLICATION = "swactory.wsgi.application"

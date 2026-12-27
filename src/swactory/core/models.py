@@ -18,6 +18,8 @@ class Worker(models.Model):
     enabled = models.BooleanField(default=True, help_text="Whether it may take new jobs.")
     created_at = models.DateTimeField(auto_now_add=True)
     last_seen_at = models.DateTimeField(null=True, blank=True, editable=False)
+    # The SHA-256 of its API token (see `worker_tokens`), or null if it has none.
+    token_hash = models.CharField(max_length=64, unique=True, null=True, editable=False)
 
     class Meta:
         ordering = ["name"]
@@ -57,7 +59,7 @@ class Job(models.Model):
         SUCCEEDED = "succeeded", "Succeeded"
         FAILED = "failed", "Failed"
         CANCELLED = "cancelled", "Cancelled"
-        # Its worker went quiet, so nobody knows how far it got.
+        # Its worker went quiet, so nobody knows how far it got. It goes on if the worker comes back.
         LOST = "lost", "Lost"
 
     command = models.CharField(max_length=20, choices=Command)
@@ -89,6 +91,8 @@ class Job(models.Model):
     worker = models.ForeignKey(
         Worker, on_delete=models.PROTECT, null=True, blank=True, editable=False, related_name="jobs"
     )
+    # When someone asked to cancel it while it ran, which it remembers even while it's lost.
+    cancel_requested_at = models.DateTimeField(null=True, blank=True, editable=False)
     # The secret that proves an update comes from the claim that's running the job.
     lease = models.CharField(max_length=64, blank=True, editable=False)
     lease_expires_at = models.DateTimeField(null=True, blank=True, editable=False)
