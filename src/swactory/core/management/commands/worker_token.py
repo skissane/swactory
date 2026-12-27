@@ -27,6 +27,7 @@ class Command(BaseCommand):
             self.stderr.write(f"Revoked {name}'s token." if had_one else f"{name} has no token.")
             return
         worker, created = Worker.objects.get_or_create(name=name)
-        added = f"Added worker {name}. " if created else ""
-        self.stderr.write(f"{added}This is its token, which replaces any it had and isn't shown again:")
+        if options["verbosity"] > 0:
+            added = f"Added worker {name}. " if created else ""
+            self.stderr.write(f"{added}This is its token, which replaces any it had and isn't shown again:")
         self.stdout.write(worker_tokens.issue(worker))

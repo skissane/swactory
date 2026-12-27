@@ -32,6 +32,7 @@ Replace this sentence with a one-line description of the project.
 
 ## Commands
 
+`just run` starts the development server, and `just run-worker owner/name` starts a worker for it.
 Run `just ci` before you open a pull request.
 It runs `just check`, the tests and the coverage report, as CI does.
 `just fix` reformats the code and fixes what it can of what `just check` finds.

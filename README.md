@@ -14,14 +14,23 @@ The project uses [uv](https://docs.astral.sh/uv/) and [just](https://just.system
 
 `just check` and `just fix` need `gh`, logged in, with the [gh-actions-lock](https://github.com/github/gh-actions-lock) extension.
 
-To run the development server, first creating the database and a user to log in as:
+To try it, start the development server, and open <http://127.0.0.1:8000/>:
 
 ```sh
-export DJANGO_DEBUG=true DJANGO_SECRET_KEY=dev
-uv run python manage.py migrate
-uv run python manage.py createsuperuser
-uv run python manage.py runserver
+just run
 ```
+
+The first time, it makes a database and an `admin` user, and prints that user's password.
+Then start a worker in another terminal, naming a repository that it may run jobs for:
+
+```sh
+just run-worker owner/name
+```
+
+Its agents run in microVMs, or on this machine, with its credentials, if you add `--on-host`.
+Both keep their files in the current directory, where Git ignores them.
+
+### How it works
 
 The home page lists the jobs, and links to the form that submits one.
 A job's page follows its log while it runs, and can cancel it.
@@ -35,7 +44,7 @@ uv run python manage.py worker_token my-worker
 
 The token is shown only once, and running the command again replaces it, or with `--revoke` takes it away.
 
-To run a worker, put the token in a file that only you can read, and name each repository that it may run jobs for:
+To run a worker without `just`, put the token in a file that only you can read, and name each repository that it may run jobs for:
 
 ```sh
 uv run swactory worker --controller http://127.0.0.1:8000 --token-file worker-token --repository owner/name --isolate
