@@ -33,6 +33,19 @@ uv run python manage.py worker_token my-worker
 
 The token is shown only once, and running the command again replaces it, or with `--revoke` takes it away.
 
+To run a worker, put the token in a file that only you can read, and name each repository that it may run jobs for:
+
+```sh
+uv run swactory worker --controller http://127.0.0.1:8000 --token-file worker-token --repository owner/name --isolate
+```
+
+It needs `repoutils` on its `PATH`, or a command for it in `--repoutils`.
+With `--isolate` its agents run in microVMs, and with `--on-host` they run on the machine itself, with its credentials.
+These options belong to the worker's owner, so the controller can't change them.
+A controller on another machine needs an `https` URL, unless you pass `--allow-http`.
+The worker keeps what it hasn't sent in its own SQLite database, so it loses nothing while the controller is down.
+Ctrl-C stops its jobs, reports them as failed, and then stops the worker.
+
 In production, gunicorn serves `swactory.wsgi`, with `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS` set.
 
 [AGENTS.md](AGENTS.md) gives the conventions that every change follows.

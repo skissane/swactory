@@ -1,5 +1,4 @@
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 from django.conf import settings
@@ -15,10 +14,10 @@ def pytest_configure() -> None:
     settings.ALLOWED_HOSTS = ["testserver"]
 
 
-@pytest.fixture(autouse=True)
-def _static_root(tmp_path: Path) -> Iterator[None]:
+@pytest.fixture(scope="session", autouse=True)
+def _static_root(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     """A static files directory, which whitenoise warns is missing until `manage.py collectstatic` makes it."""
-    with override_settings(STATIC_ROOT=tmp_path):
+    with override_settings(STATIC_ROOT=tmp_path_factory.mktemp("static")):
         yield
 
 

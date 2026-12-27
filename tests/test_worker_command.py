@@ -1,0 +1,151 @@
+import http.server
+import signal
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import NamedTuple, override
+
+import pytest
+
+from swactory.cli import main as cli
+from swactory.worker import main
+from swactory.worker.client import CallError, Controller, RefusedError, TokenError
+from swactory.worker.process import TOKEN_VARIABLE
+from swactory.worker.store import Store
+
+ARGS = ["worker", "--repository", "owner/repo", "--isolate", "--repoutils", "true"]
+
+
+class Answer(NamedTuple):
+    status: int
+    body: bytes = b"{}"
+    location: str | None = None
+
+
+class Server:
+    """A controller that gives the same answer to every call."""
+
+    def __init__(self) -> None:
+        self.answer = Answer(200)
+        self.paths: list[str] = []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                outer.paths.append(self.path)
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(outer.answer.status)
+                if outer.answer.location is not None:
+                    self.send_header("Location", outer.answer.location)
+                self.end_headers()
+                self.wfile.write(outer.answer.body)
+
+            do_GET = do_POST
+
+            @override
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.http.server_port}"
+
+
+@pytest.fixture
+def server() -> Iterator[Server]:
+    server = Server()
+    with server.http:
+        thread = threading.Thread(target=server.http.serve_forever, args=(0.02,))
+        thread.start()
+        yield server
+        server.http.shutdown()
+        thread.join()
+
+
+@pytest.fixture(autouse=True)
+def _signals() -> Iterator[None]:
+    """Puts back the signal handlers that the worker replaces."""
+    before = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM)}
+    yield
+    for number, handler in before.items():
+        signal.signal(number, handler)
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        (Answer(401), TokenError),
+        (Answer(409, b"no"), RefusedError),
+        (Answer(422), RefusedError),
+        (Answer(502), CallError),
+        (Answer(200, b"<html>"), CallError),
+        (Answer(200, b"[]"), CallError),
+    ],
+)
+def test_a_failed_call(server: Server, answer: Answer, error: type[Exception]) -> None:
+    server.answer = answer
+    with pytest.raises(error):
+        Controller(server.url, "token").heartbeat()
+
+
+def test_a_redirect_isnt_followed(server: Server) -> None:
+    server.answer = Answer(302, location=f"{server.url}/elsewhere")
+    with pytest.raises(CallError):
+        Controller(server.url, "token").heartbeat()
+    assert server.paths == ["/api/worker/heartbeat"]
+
+
+def test_an_unreachable_controller() -> None:
+    with pytest.raises(CallError):
+        # Nothing can listen on port 0.
+        Controller("http://127.0.0.1:0", "token").heartbeat()
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["--controller", "ftp://example.com"], "must be an http or https URL"),
+        (["--controller", "http://example.com"], "must use https"),
+        (["--controller", "https://example.com", "--repository", "owner"], "isn't a repository"),
+        (["--controller", "https://example.com", "--jobs", "0"], "isn't a number"),
+        (["--controller", "https://example.com", "--repoutils", "no-such-command"], "can't find repoutils"),
+        (["--controller", "https://example.com", "--on-host"], "not allowed with"),
+    ],
+)
+def test_bad_options(args: list[str], message: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli([*ARGS, *args])
+    assert message in capsys.readouterr().err
+
+
+def test_no_token(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(TOKEN_VARIABLE, raising=False)
+    args = [*ARGS, "--controller", server.url]
+    assert cli(args) == 1
+    assert cli([*args, "--token-file", str(tmp_path / "missing")]) == 1
+    assert server.paths == []
+
+
+def test_a_refused_token(server: Server, tmp_path: Path) -> None:
+    (tmp_path / "token").write_text("token\n")
+    server.answer = Answer(401)
+    assert cli([*ARGS, "--controller", server.url, "--token-file", str(tmp_path / "token")]) == 1
+
+
+def test_running(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The worker starts though the controller is down, and stops on a signal. Only one can use a directory."""
+    monkeypatch.setenv(TOKEN_VARIABLE, "token")
+    server.answer = Answer(502)
+    args = [*ARGS, "--controller", server.url, "--directory", str(tmp_path), "--jobs", "3"]
+    used: list[object] = []
+
+    def work(*args: object) -> None:
+        assert signal.getsignal(signal.SIGINT) not in (signal.SIG_IGN, signal.default_int_handler)
+        used.append(args[-1])
+
+    monkeypatch.setattr(main, "work", work)
+    assert cli(args) == 0
+    store = Store(tmp_path)
+    assert cli(args) == 1
+    store.close()
+    assert cli(args) == 0
+    assert used == [3, 3]

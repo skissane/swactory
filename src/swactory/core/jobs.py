@@ -5,7 +5,6 @@ transactions (see `settings.py`) run one at a time, so no other change can come
 between the read and the write.
 """
 
-import re
 import secrets
 from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
@@ -17,7 +16,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from swactory.core.models import Job, LogLine, Worker
-from swactory.protocol import LEASE_DURATION
+from swactory.protocol import LEASE_DURATION, Target, parse_target
 
 _Status = Job.Status
 # The statuses that a job can go to from each status. A status that isn't here is final.
@@ -29,11 +28,6 @@ TRANSITIONS: Mapping[str, frozenset[Job.Status]] = {
     _Status.LOST: frozenset({_Status.RUNNING, _Status.CANCELLING}),
 }
 _ACTIVE = (_Status.RUNNING, _Status.CANCELLING)
-
-_TARGET = re.compile(
-    r"https://(?:www\.)?github\.com/([a-z0-9][a-z0-9-]*/[a-z0-9._-]+)/(issues|pull)/([1-9][0-9]*)/?",
-    re.IGNORECASE | re.ASCII,
-)
 
 
 class TransitionError(Exception):
@@ -59,14 +53,13 @@ class Ending(NamedTuple):
     result: str
 
 
-def _parse_target(command: str, url: str) -> tuple[str, str]:
-    """The plain form of the issue's or pull request's URL, and its repository in lower case."""
+def _parse_target(command: str, url: str) -> Target:
     is_pull = command == Job.Command.REVIEW_PR
-    match = _TARGET.fullmatch(url.strip())
-    if match is None or (match[2].lower() == "pull") != is_pull or match[1].endswith(("/.", "/..")):
+    target = parse_target(url.strip())
+    if target is None or target.is_pull != is_pull:
         kind, example = ("a pull request", "pull/9") if is_pull else ("an issue", "issues/7")
         raise ValidationError({"url": f"Enter {kind}'s URL, such as https://github.com/owner/repo/{example}."})
-    return f"https://github.com/{match[1]}/{match[2].lower()}/{match[3]}", match[1].lower()
+    return target
 
 
 def submit(
@@ -81,11 +74,11 @@ def submit(
     review: bool = False,
 ) -> Job:
     """Queue a job, or raise ValidationError, which names the fields at fault."""
-    url, repository = _parse_target(command, url)
+    target = _parse_target(command, url)
     job = Job(
         command=command,
-        url=url,
-        repository=repository,
+        url=target.url,
+        repository=target.repository,
         harness=harness,
         model=model,
         effort=effort,
