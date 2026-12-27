@@ -1,1 +1,1 @@
-"""A web controller, and workers that run AI coding agents on GitHub issues and pull requests."""
+"""Replace this sentence with a one-line description of the project."""
