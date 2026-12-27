@@ -1,10 +1,59 @@
 {% extends "core/base.html" %}
+{% block title %}Jobs - swactory{% endblock title %}
 {% block content %}
-    <h1>swactory</h1>
-    <p>Runs repoutils commands on your workers.</p>
-    {% if user.is_staff %}
-        <p>
-            <a href="{% url 'admin:index' %}">Admin</a>
-        </p>
-    {% endif %}
+    <div class="title">
+        <h1>Jobs</h1>
+        <a class="button primary" href="{% url 'new_job' %}">New job</a>
+    </div>
+    <div id="jobs"
+         hx-get="?page={{ page.number }}"
+         hx-trigger="every 5s"
+         hx-select="#jobs"
+         hx-swap="outerHTML">
+        {% if page.object_list %}
+            <div class="table">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Job</th>
+                            <th>Command</th>
+                            <th>For</th>
+                            <th>Status</th>
+                            <th>Worker</th>
+                            <th>Duration</th>
+                            <th>Submitted</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for job in page %}
+                            <tr>
+                                <td>
+                                    <a href="{% url 'job' job.pk %}">{{ job.pk }}</a>
+                                </td>
+                                <td>{{ job.get_command_display }}</td>
+                                <td>
+                                    <a href="{{ job.url }}">{{ job.target }}</a>
+                                </td>
+                                <td>
+                                    <span class="status status-{{ job.status }}">{{ job.get_status_display }}</span>
+                                </td>
+                                <td>{{ job.worker|default:"" }}</td>
+                                <td>{{ job.duration|default_if_none:"" }}</td>
+                                <td>{% include "core/_time.html" with time=job.created_at %}</td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% if page.has_other_pages %}
+                <nav class="pages" aria-label="Pages">
+                    {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">Newer</a>{% endif %}
+                    <span class="muted">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+                    {% if page.has_next %}<a href="?page={{ page.next_page_number }}">Older</a>{% endif %}
+                </nav>
+            {% endif %}
+        {% else %}
+            <p class="empty">There are no jobs yet. Submit one, and a worker that allows its repository will run it.</p>
+        {% endif %}
+    </div>
 {% endblock content %}

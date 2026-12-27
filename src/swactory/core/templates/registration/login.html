@@ -1,11 +1,13 @@
 {% extends "core/base.html" %}
 {% block title %}Log in - swactory{% endblock title %}
 {% block content %}
-    <h1>Log in</h1>
-    <form method="post">
+    <div class="title">
+        <h1>Log in</h1>
+    </div>
+    <form class="form" method="post">
         {% csrf_token %}
         {{ form.as_div }}
         <input type="hidden" name="next" value="{{ next }}">
-        <button type="submit">Log in</button>
+        <button type="submit" class="primary">Log in</button>
     </form>
 {% endblock content %}

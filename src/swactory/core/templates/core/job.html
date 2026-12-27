@@ -1,0 +1,18 @@
+{% extends "core/base.html" %}
+{% block title %}Job {{ job.pk }} - swactory{% endblock title %}
+{% block content %}
+    <div class="title">
+        <h1>
+            {{ job.get_command_display }}: <a href="{{ job.url }}">{{ job.target }}</a>
+        </h1>
+        <span class="muted">Job {{ job.pk }}</span>
+    </div>
+    {% include "core/_job_status.html" %}
+    <div id="job-result">{% include "core/_job_result.html" %}</div>
+    <h2>Log</h2>
+    <div id="log" class="log" role="log" tabindex="0" aria-label="Log">{% include "core/_log_lines.html" %}</div>
+    <p class="muted">
+        {% if is_cut %}This starts partway through the log.{% endif %}
+        <a href="{% url 'log' job.pk %}">Whole log as text</a>
+    </p>
+{% endblock content %}

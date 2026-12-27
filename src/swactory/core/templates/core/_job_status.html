@@ -1,0 +1,75 @@
+<div id="job-status"
+     {% if is_live %} hx-get="{% url 'job_updates' job.pk job.status next %}" hx-trigger="every {{ interval }}" hx-swap="outerHTML" {% endif %}>
+    <dl class="facts">
+        <div>
+            <dt>Status</dt>
+            <dd>
+                <span class="status status-{{ job.status }}">{{ job.get_status_display }}</span>
+            </dd>
+        </div>
+        {% if job.worker %}
+            <div>
+                <dt>Worker</dt>
+                <dd>
+                    {{ job.worker }}
+                </dd>
+            </div>
+        {% endif %}
+        {% if job.duration is not None %}
+            <div>
+                <dt>Duration</dt>
+                <dd>
+                    {{ job.duration }}
+                </dd>
+            </div>
+        {% endif %}
+        {% if job.exit_code %}
+            <div>
+                <dt>Exit code</dt>
+                <dd>
+                    {{ job.exit_code }}
+                </dd>
+            </div>
+        {% endif %}
+        <div>
+            <dt>Agent</dt>
+            <dd>
+                {{ job.get_harness_display }}
+                {% if job.model %}({{ job.model }}){% endif %}
+            </dd>
+        </div>
+        {% if job.effort %}
+            <div>
+                <dt>Effort</dt>
+                <dd>
+                    {{ job.get_effort_display }}
+                </dd>
+            </div>
+        {% endif %}
+        {% if job.plan or job.review %}
+            <div>
+                <dt>Options</dt>
+                <dd>
+                    {% if job.plan %}Plan first{% endif %}{% if job.plan and job.review %}, {% endif %}{% if job.review %}Review afterwards{% endif %}
+                </dd>
+            </div>
+        {% endif %}
+        <div>
+            <dt>Submitted</dt>
+            <dd>
+                {% include "core/_time.html" with time=job.created_at %}
+                {% if job.requested_by %}by {{ job.requested_by.get_username }}{% endif %}
+            </dd>
+        </div>
+    </dl>
+    {% if job.status == "queued" %}
+        <p class="note muted">It's waiting for a free worker that allows {{ job.repository }}.</p>
+    {% elif job.status == "cancelling" %}
+        <p class="note muted">It's waiting for the worker to confirm that the command has stopped.</p>
+    {% elif job.status == "lost" %}
+        <p class="note muted">
+            The worker went quiet, so the command may still be running. The job goes on if the worker comes back.
+            {% if job.cancel_requested_at %}The worker will then be asked to stop it.{% endif %}
+        </p>
+    {% endif %}
+</div>

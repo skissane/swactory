@@ -1,9 +1,102 @@
-"""The app's views."""
+"""The app's pages, which any user who has logged in can use."""
 
+from contextlib import suppress
+from typing import Any
+
+from django.contrib.auth.models import User
+from django.core.paginator import Paginator
+from django.db.models import Prefetch
 from django.http import HttpRequest, HttpResponse
-from django.shortcuts import render
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST, require_safe
+
+from swactory.core import jobs
+from swactory.core.forms import JobForm
+from swactory.core.models import Job, LogLine, Worker
+
+JOBS_PER_PAGE = 50
+# The most log lines in a job's page, which starts with the last ones, and in each update to it.
+MAX_LOG_LINES = 1_000
 
 
+@require_safe
 def index(request: HttpRequest) -> HttpResponse:
-    """The home page."""
-    return render(request, "core/index.html")
+    """The home page, which lists the jobs."""
+    jobs.expire_leases()
+    found = Job.objects.select_related("worker", "requested_by").defer("result")
+    return render(
+        request, "core/index.html", {"page": Paginator(found, JOBS_PER_PAGE).get_page(request.GET.get("page"))}
+    )
+
+
+def new_job(request: HttpRequest) -> HttpResponse:
+    """The form that submits a job."""
+    form = JobForm(request.POST or None, label_suffix="")
+    if request.method == "POST":
+        # LoginRequiredMiddleware lets nobody else through.
+        assert isinstance(request.user, User)
+        if (job := form.submit(request.user)) is not None:
+            return redirect("job", job.pk)
+    return render(request, "core/new_job.html", {"form": form})
+
+
+def _job_context(job: Job, lines: list[LogLine], start: int, *, is_behind: bool) -> dict[str, Any]:
+    """What the templates need to show job and lines, and to ask for the lines after them."""
+    return {
+        "job": job,
+        "lines": lines,
+        "next": lines[-1].sequence + 1 if lines else start,
+        # The last update has a final status and every line, as a job's last lines are stored with its ending.
+        "is_live": is_behind or not job.is_final,
+        "interval": "200ms" if is_behind else "2s",
+    }
+
+
+@require_safe
+def job(request: HttpRequest, job_id: int) -> HttpResponse:
+    """A job's page, with the end of its log. It then asks for `job_updates`."""
+    jobs.expire_leases()
+    found = get_object_or_404(Job.objects.select_related("worker", "requested_by"), pk=job_id)
+    lines = list(found.log_lines.order_by("-sequence")[:MAX_LOG_LINES])[::-1]
+    context = _job_context(found, lines, 0, is_behind=False)
+    return render(request, "core/job.html", {**context, "is_cut": bool(lines) and lines[0].sequence > 0})
+
+
+@require_safe
+def job_updates(request: HttpRequest, job_id: int, status: str, start: int) -> HttpResponse:
+    """What has changed since a page showed the job with status, and its log up to line number start."""
+    jobs.expire_leases()
+    # Read before the lines, so that a job that has ended has them all.
+    found = get_object_or_404(Job.objects.select_related("worker", "requested_by"), pk=job_id)
+    lines = list(found.log_lines.filter(sequence__gte=start).order_by("sequence")[: MAX_LOG_LINES + 1])
+    is_behind = len(lines) > MAX_LOG_LINES
+    context = _job_context(found, lines[:MAX_LOG_LINES], start, is_behind=is_behind)
+    return render(request, "core/job_updates.html", {**context, "has_new_status": found.status != status})
+
+
+@require_safe
+def log(request: HttpRequest, job_id: int) -> HttpResponse:
+    """A job's whole log, as plain text."""
+    found = get_object_or_404(Job.objects.defer("result"), pk=job_id)
+    lines = found.log_lines.order_by("sequence").values_list("time", "text")
+    text = "".join(f"{time:%Y-%m-%dT%H:%M:%SZ} {text}\n" for time, text in lines.iterator())
+    return HttpResponse(text, content_type="text/plain; charset=utf-8")
+
+
+@require_POST
+def cancel(request: HttpRequest, job_id: int) -> HttpResponse:
+    """Cancel a job, and go back to its page."""
+    found = get_object_or_404(Job.objects.defer("result"), pk=job_id)
+    # Refused if it ended, or someone else cancelled it, since the page showed it. The page now says so.
+    with suppress(jobs.TransitionError):
+        jobs.cancel(found.pk)
+    return redirect("job", found.pk)
+
+
+@require_safe
+def workers(request: HttpRequest) -> HttpResponse:
+    """The list of workers."""
+    jobs.expire_leases()
+    running = Job.objects.filter(status__in=[Job.Status.RUNNING, Job.Status.CANCELLING]).defer("result")
+    found = Worker.objects.prefetch_related(Prefetch("jobs", queryset=running, to_attr="running"))
+    return render(request, "core/workers.html", {"workers": found})

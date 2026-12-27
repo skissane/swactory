@@ -23,6 +23,8 @@ uv run python manage.py createsuperuser
 uv run python manage.py runserver
 ```
 
+The home page lists the jobs, and links to the form that submits one.
+A job's page follows its log while it runs, and can cancel it.
 Every page needs a login, except the login page itself and `/api/health`.
 
 A worker calls the API under `/api/worker/` with its own token, which you make in the admin, or with this command:
@@ -47,6 +49,7 @@ The worker keeps what it hasn't sent in its own SQLite database, so it loses not
 Ctrl-C stops its jobs, reports them as failed, and then stops the worker.
 
 In production, gunicorn serves `swactory.wsgi`, with `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS` set.
+`swactory collectstatic` first gathers the static files that it serves.
 
 [AGENTS.md](AGENTS.md) gives the conventions that every change follows.
 

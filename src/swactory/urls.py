@@ -9,6 +9,12 @@ from swactory.core import views
 
 urlpatterns: list[URLPattern | URLResolver] = [
     path("", views.index, name="index"),
+    path("jobs/new/", views.new_job, name="new_job"),
+    path("jobs/<int:job_id>/", views.job, name="job"),
+    path("jobs/<int:job_id>/cancel/", views.cancel, name="cancel"),
+    path("jobs/<int:job_id>/log/", views.log, name="log"),
+    path("jobs/<int:job_id>/updates/<str:status>/<int:start>/", views.job_updates, name="job_updates"),
+    path("workers/", views.workers, name="workers"),
     path("login/", LoginView.as_view(redirect_authenticated_user=True), name="login"),
     path("logout/", LogoutView.as_view(), name="logout"),
     path("admin/", admin.site.urls),

@@ -4,13 +4,15 @@ from collections.abc import Callable
 from typing import Any, override
 
 from django.contrib.auth import middleware
-from django.http import HttpRequest, HttpResponseBase
+from django.http import HttpRequest, HttpResponse, HttpResponseBase
 
 
 class LoginRequiredMiddleware(middleware.LoginRequiredMiddleware):
     """Sends anonymous requests to the login page, except those to the API.
 
     The API does its own authentication (see `swactory.api`), and answers 401.
+    htmx is told to reload its page, which then goes to the login page, as it
+    would otherwise put the login page inside its own.
     """
 
     @override
@@ -23,4 +25,7 @@ class LoginRequiredMiddleware(middleware.LoginRequiredMiddleware):
     ) -> HttpResponseBase | None:
         if request.resolver_match is not None and request.resolver_match.app_name == "ninja":
             return None
-        return super().process_view(request, view_func, view_args, view_kwargs)
+        response = super().process_view(request, view_func, view_args, view_kwargs)
+        if response is not None and request.headers.get("HX-Request") == "true":
+            return HttpResponse(status=204, headers={"HX-Refresh": "true"})
+        return response

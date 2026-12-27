@@ -1,0 +1,23 @@
+{% extends "core/base.html" %}
+{% block title %}New job - swactory{% endblock title %}
+{% block content %}
+    <div class="title">
+        <h1>New job</h1>
+    </div>
+    <form class="form" method="post">
+        {% csrf_token %}
+        {{ form.non_field_errors }}
+        {% for field in form.main_fields %}<div>{{ field.as_field_group }}</div>{% endfor %}
+        <fieldset>
+            <legend>Only when implementing an issue</legend>
+            {% for field in form.options %}
+                <div class="check">
+                    {{ field.errors }}
+                    <label for="{{ field.id_for_label }}">{{ field }}{{ field.label }}</label>
+                    <div class="helptext" id="{{ field.id_for_label }}_helptext">{{ field.help_text }}</div>
+                </div>
+            {% endfor %}
+        </fieldset>
+        <button type="submit" class="primary">Submit job</button>
+    </form>
+{% endblock content %}

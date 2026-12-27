@@ -3,12 +3,16 @@
 `swactory.core.jobs` makes jobs and changes their status. Nothing else should.
 """
 
+from datetime import timedelta
 from typing import override
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models
+from django.utils import timezone
+
+from swactory.protocol import LEASE_DURATION
 
 
 class Worker(models.Model):
@@ -27,6 +31,11 @@ class Worker(models.Model):
     @override
     def __str__(self) -> str:
         return self.name
+
+    @property
+    def is_connected(self) -> bool:
+        """Whether it called lately, as a worker does every few seconds."""
+        return self.last_seen_at is not None and timezone.now() - self.last_seen_at < LEASE_DURATION
 
 
 class Job(models.Model):
@@ -109,6 +118,27 @@ class Job(models.Model):
     @override
     def __str__(self) -> str:
         return f"{self.command} {self.url}"
+
+    @property
+    def target(self) -> str:
+        """The issue or pull request, as GitHub writes it in short."""
+        return f"{self.repository}#{self.url.rpartition('/')[2]}"
+
+    @property
+    def duration(self) -> timedelta | None:
+        """How long it ran, or has run so far, in whole seconds."""
+        if self.started_at is None:
+            return None
+        return timedelta(seconds=int(((self.finished_at or timezone.now()) - self.started_at).total_seconds()))
+
+    @property
+    def is_final(self) -> bool:
+        return self.status in (self.Status.SUCCEEDED, self.Status.FAILED, self.Status.CANCELLED)
+
+    @property
+    def can_cancel(self) -> bool:
+        """Whether there's any use in asking to cancel it."""
+        return not self.is_final and self.cancel_requested_at is None
 
     @override
     def clean(self) -> None:

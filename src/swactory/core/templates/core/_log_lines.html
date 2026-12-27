@@ -1,0 +1,1 @@
+{% for line in lines %}<div class="log-line"><time datetime="{{ line.time|date:'c' }}" data-format="second">{{ line.time|date:"H:i:s" }}</time><span>{{ line.text }}</span></div>{% endfor %}

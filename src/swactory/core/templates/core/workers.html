@@ -1,0 +1,62 @@
+{% extends "core/base.html" %}
+{% block title %}Workers - swactory{% endblock title %}
+{% block content %}
+    <div class="title">
+        <h1>Workers</h1>
+    </div>
+    <div id="workers"
+         hx-get="{% url 'workers' %}"
+         hx-trigger="every 5s"
+         hx-select="#workers"
+         hx-swap="outerHTML">
+        {% if workers %}
+            <div class="table">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Worker</th>
+                            <th>Connection</th>
+                            <th>Last seen</th>
+                            <th>Running</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for worker in workers %}
+                            <tr>
+                                <td>
+                                    {{ worker }}
+                                    {% if not worker.enabled %}<span class="muted">(takes no new jobs)</span>{% endif %}
+                                </td>
+                                <td>
+                                    {% if worker.is_connected %}
+                                        <span class="status status-succeeded">Connected</span>
+                                    {% else %}
+                                        <span class="status status-lost">Not connected</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% if worker.last_seen_at %}
+                                        {% include "core/_time.html" with time=worker.last_seen_at %}
+                                    {% else %}
+                                        Never
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    {% for job in worker.running %}
+                                        <div>
+                                            <a href="{% url 'job' job.pk %}">Job {{ job.pk }}</a>: {{ job.get_command_display }}, {{ job.target }}
+                                        </div>
+                                    {% empty %}
+                                        <span class="muted">Nothing</span>
+                                    {% endfor %}
+                                </td>
+                            </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
+            <p class="empty">There are no workers yet. An administrator can add one, and issue its token, in the admin.</p>
+        {% endif %}
+    </div>
+{% endblock content %}

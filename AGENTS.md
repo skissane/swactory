@@ -18,12 +18,15 @@ Replace this sentence with a one-line description of the project.
 - `src/swactory/core/` is its first Django app, which holds the queue of jobs and the workers that run them.
   Only `jobs.py` there may make a job or change its status, so that every change is checked.
   `worker_api.py` there is the API that workers call, with the tokens of `worker_tokens.py`.
+  `views.py` there has the pages, which poll for changes with htmx, a copy of which is in `static/core/vendor/`.
+  Log lines and results come from agents and GitHub, so never mark them as safe in a template.
 - `src/swactory/worker/` is the `swactory worker` command, which uses nothing from Django or from `core`.
   `runner.py` there sees one job through, `process.py` runs repoutils, and `store.py` keeps what the controller hasn't confirmed.
   Stop repoutils only with SIGINT, as SIGTERM leaves its agent running.
 - `src/swactory/protocol.py` holds what the controller and its workers share, and uses nothing from Django.
 - `manage.py` runs Django's management commands, as does the `swactory` command, which also runs the worker.
 - `tests/` holds the tests, which `just test` runs.
+- `scripts/screenshots.py` takes the screenshots of each page that CI posts to a pull request, so add new pages to it.
 - `justfile` holds the recipes that CI runs, which `just --list` lists.
 - `.github/workflows/` holds the GitHub Actions workflows.
 

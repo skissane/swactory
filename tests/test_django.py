@@ -26,7 +26,7 @@ def test_the_home_page(client: Client, user: User) -> None:
     client.force_login(user)
     response = client.get("/")
     assert response.status_code == 200
-    assert "<h1>swactory</h1>" in response.content.decode()
+    assert "<h1>Jobs</h1>" in response.content.decode()
 
 
 def test_the_wsgi_application() -> None:
