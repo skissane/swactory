@@ -14,13 +14,13 @@ The project uses [uv](https://docs.astral.sh/uv/) and [just](https://just.system
 
 `just check` and `just fix` need `gh`, logged in, with the [gh-actions-lock](https://github.com/github/gh-actions-lock) extension.
 
-To try it, start the development server, and open <http://127.0.0.1:8000/>:
+Start the development server and open <http://127.0.0.1:8000/>:
 
 ```sh
 just run
 ```
 
-The first time, it makes a database and an `admin` user, and prints that user's password.
+The first run makes a database and an `admin` user and prints that user's password.
 Then start a worker in another terminal, naming a repository that it may run jobs for:
 
 ```sh
@@ -42,7 +42,8 @@ A worker calls the API under `/api/worker/` with its own token, which you make i
 uv run python manage.py worker_token my-worker
 ```
 
-The token is shown only once, and running the command again replaces it, or with `--revoke` takes it away.
+The token is shown only once.
+Running the command again replaces it, and `--revoke` takes it away.
 
 To run a worker without `just`, put the token in a file that only you can read, and name each repository that it may run jobs for:
 
