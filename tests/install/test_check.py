@@ -3,7 +3,9 @@
 import contextlib
 import io
 import json
+import threading
 from collections.abc import Sequence
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any, override
 
@@ -232,6 +234,7 @@ def test_parse_compose_ps_list() -> None:
     ("containers", "status", "detail"),
     [
         (HEALTHY, install.OK, "migrate exited 0, web healthy"),
+        ([], install.FAILED, "migrate missing; web missing"),
         (
             [
                 container("migrate", "exited"),
@@ -278,3 +281,29 @@ def test_system_http_get() -> None:
     status, reason = system.http_get("http://127.0.0.1:9/")
     assert status == 0
     assert reason
+
+
+@pytest.mark.parametrize("status", [200, 503])
+def test_system_http_get_answers(status: int) -> None:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(status)
+            self.end_headers()
+            self.wfile.write(b"body")
+
+        @override
+        def log_message(self, format: str, *args: Any) -> None:
+            pass
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.handle_request)
+        thread.start()
+        assert install.System().http_get(f"http://127.0.0.1:{server.server_port}/") == (status, "body")
+        thread.join()
+
+
+def test_system_clock() -> None:
+    system = install.System()
+    before = system.now()
+    system.sleep(0.01)
+    assert system.now() > before
