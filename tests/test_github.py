@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import override
 
 import pytest
+from django.contrib.auth.models import User
 from django.db import connection
 from django.test import Client
 from django.utils.html import strip_tags
@@ -60,7 +61,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 @pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Iterator[FakeGitHub]:
-    settings.GITHUB_TOKEN = "a-token"
+    settings.SWACTORY_GITHUB_TOKEN = "a-token"
     with FakeGitHub() as server:
         monkeypatch.setattr(github, "API_URL", server.url)
         thread = threading.Thread(target=server.serve_forever, args=(0.01,))
@@ -147,13 +148,13 @@ def test_no_answer_about_a_repository(fake: FakeGitHub, status: int, body: str, 
 
 
 def test_github_is_unreachable(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
-    settings.GITHUB_TOKEN = "a-token"
+    settings.SWACTORY_GITHUB_TOKEN = "a-token"
     monkeypatch.setattr(github, "API_URL", "http://127.0.0.1:1")
     assert "couldn't be checked. GitHub can't be reached:" in github.find_problems(["owner/repo"])["owner/repo"]
 
 
 def test_without_a_token_only_the_name_is_checked(admin_client: Client, fake: FakeGitHub, settings: Settings) -> None:
-    settings.GITHUB_TOKEN = ""
+    settings.SWACTORY_GITHUB_TOKEN = ""
     add(admin_client, "owner/rpeo")
     assert Portfolio.objects.get().repositories.get().name == "owner/rpeo"
     assert fake.requests == []
@@ -163,18 +164,38 @@ def test_the_settings_from_the_environment(tmp_path: Path) -> None:
     """The settings are read in another process, as this one's are already made."""
     file = tmp_path / "token"
     file.write_text("from-a-file\n")
-    code = "from swactory import settings; print([settings.GITHUB_TOKEN, settings.SESSION_COOKIE_SECURE])"
-    command = [sys.executable, "-c", code]
-    environ = {k: v for k, v in os.environ.items() if not k.startswith(("SWACTORY_", "DJANGO_"))}
+    code = "from swactory import settings; print(settings.SWACTORY_GITHUB_TOKEN)"
+    environ = {k: v for k, v in os.environ.items() if not k.startswith("SWACTORY_")}
+    environ["SWACTORY_DATA_DIR"] = str(tmp_path)
 
     def read(**variables: str) -> str:
         return subprocess.run(
-            command, env=environ | variables, capture_output=True, text=True, check=True, timeout=60
+            [sys.executable, "-c", code],
+            env=environ | variables,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=60,
         ).stdout.strip()
 
-    assert read() == "['', False]"
-    assert read(SWACTORY_GITHUB_TOKEN="from-a-variable", DJANGO_HTTPS="True") == "['from-a-variable', True]"
-    assert read(SWACTORY_GITHUB_TOKEN="x", SWACTORY_GITHUB_TOKEN_FILE=str(file)) == "['from-a-file', False]"
+    assert read() == ""
+    assert read(SWACTORY_GITHUB_TOKEN="from-a-variable") == "from-a-variable"
+    assert read(SWACTORY_GITHUB_TOKEN="x", SWACTORY_GITHUB_TOKEN_FILE=str(file)) == "from-a-file"
+
+
+def test_an_https_proxy(settings: Settings, user: User) -> None:
+    """A login form that came through the proxy passes the CSRF check, which compares the origin's scheme."""
+    settings.ALLOWED_HOSTS = ["swactory.example.com"]
+    settings.CSRF_TRUSTED_ORIGINS = ["https://swactory.example.com"]
+    settings.SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    browser = Client(enforce_csrf_checks=True, headers={"host": "swactory.example.com", "x-forwarded-proto": "https"})
+    browser.get("/login/")
+    data = {
+        "username": "simon",
+        "password": "a password only for the tests",
+        "csrfmiddlewaretoken": browser.cookies["csrftoken"].value,
+    }
+    assert browser.post("/login/", data, headers={"origin": "https://swactory.example.com"}).status_code == 302
 
 
 def token_page(client: Client) -> str:
@@ -183,7 +204,7 @@ def token_page(client: Client) -> str:
 
 
 def test_the_token_page(admin_client: Client, fake: FakeGitHub, settings: Settings) -> None:
-    settings.GITHUB_TOKEN = "ghp_secret"
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_secret"
     fake.answers["/user"] = (200, json.dumps({"login": "simon", "name": "<b>Simon</b>"}))
     fake.headers = {
         "X-OAuth-Scopes": "read:org, repo",
@@ -206,7 +227,7 @@ def test_the_token_page(admin_client: Client, fake: FakeGitHub, settings: Settin
     assert "ghp_secret" not in admin_client.get("/github/").content.decode()
 
     fake.headers = {"GitHub-Authentication-Token-Expiration": "2030-01-31 09:30:00 -0800"}
-    settings.GITHUB_TOKEN_FILE = "/etc/token"
+    settings.SWACTORY_GITHUB_TOKEN_FILE = "/etc/token"
     page = token_page(admin_client)
     assert "Scopes None Without the repo scope, it can&#x27;t see private repositories." in page.replace("'", "&#x27;")
     assert "Expires 31 Jan 2030 17:30 UTC" in page
@@ -214,7 +235,7 @@ def test_the_token_page(admin_client: Client, fake: FakeGitHub, settings: Settin
     assert "Requests left" not in page
 
     fake.headers = {"X-OAuth-Scopes": "", "X-RateLimit-Limit": "5000", "X-RateLimit-Remaining": "1"}
-    settings.GITHUB_TOKEN = "github_pat_secret"
+    settings.SWACTORY_GITHUB_TOKEN = "github_pat_secret"
     page = token_page(admin_client)
     assert "list what this kind of token can do" in page
     assert "GitHub gives no expiry date" in page

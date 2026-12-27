@@ -82,7 +82,7 @@ def _get(path: str) -> tuple[dict[str, Any], http.client.HTTPMessage]:
         f"{API_URL}/{path}",
         headers={
             "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {settings.GITHUB_TOKEN}",
+            "Authorization": f"Bearer {settings.SWACTORY_GITHUB_TOKEN}",
             "User-Agent": "swactory",
         },
     )
@@ -105,7 +105,8 @@ def _get(path: str) -> tuple[dict[str, Any], http.client.HTTPMessage]:
 def token_kind() -> str:
     """What kind of token the controller has, which its prefix tells."""
     return next(
-        (kind for prefix, kind in _KINDS.items() if settings.GITHUB_TOKEN.startswith(prefix)), "Unknown kind of token"
+        (kind for prefix, kind in _KINDS.items() if settings.SWACTORY_GITHUB_TOKEN.startswith(prefix)),
+        "Unknown kind of token",
     )
 
 
@@ -120,7 +121,7 @@ def token_info() -> TokenInfo:
             login=str(user["login"]),
             name=str(user.get("name") or ""),
             # An empty list says nothing about the kinds of token that have permissions instead.
-            scopes=scopes if scopes or settings.GITHUB_TOKEN.startswith(_PREFIXES_WITH_SCOPES) else None,
+            scopes=scopes if scopes or settings.SWACTORY_GITHUB_TOKEN.startswith(_PREFIXES_WITH_SCOPES) else None,
             # GitHub ends the time with UTC or an offset.
             expires=datetime.strptime(expires.replace("UTC", "+0000"), "%Y-%m-%d %H:%M:%S %z") if expires else None,
             limit=headers.get("X-RateLimit-Limit"),
@@ -150,7 +151,7 @@ def find_problems(repositories: Iterable[str]) -> dict[str, str]:
     and browser from writing meanwhile.
     """
     problems: dict[str, str] = {}
-    if not settings.GITHUB_TOKEN:
+    if not settings.SWACTORY_GITHUB_TOKEN:
         return problems
     failure: AccessError | None = None
     for repository in dict.fromkeys(repositories):

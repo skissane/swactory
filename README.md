@@ -28,8 +28,8 @@ just run-worker
 ```
 
 Its agents run in microVMs, or on this machine, with its credentials, if you add `--on-host`.
-To use another port, set `SWACTORY_PORT` for both.
-Both keep their files in the current directory, where Git ignores them.
+To use another port, set `SWACTORY_WEB_PORT` for both.
+Both keep their files in the repository, where Git ignores them.
 If `gh` is logged in, the server uses its token to check that repositories exist.
 
 ### How it works
@@ -48,7 +48,7 @@ Workers don't use this token, so a worker's own login must be able to see the re
 
 The home page lists the jobs, and links to the form that submits one.
 A job's page follows its log while it runs, and can cancel it.
-Every page needs a login, except the login page itself and `/api/health`.
+Every page needs a login, except the login page itself and `/healthz/`.
 
 A worker calls the API under `/api/worker/` with its own token, which you make in the admin, or with this command:
 

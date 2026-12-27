@@ -155,6 +155,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: just check
 
+      - name: Check the Compose file
+        run: just compose-check
+
       - name: Build the controller's image
         run: just docker-build
 
@@ -176,7 +179,8 @@ jobs:
           retention-days: 1
 
   # Pushes the image to GHCR, as ghcr.io/<owner>/swactory:sha-<commit>, which
-  # deploy/install-controller pulls, and :latest. The if checks
+  # install.py pulls, and :latest. image.yml gives it a version tag when a v*
+  # tag is pushed. The if checks
   # needs.build.result, as success() would also check dependabot-fix, which is
   # always skipped on main.
   publish:

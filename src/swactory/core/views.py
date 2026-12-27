@@ -142,8 +142,11 @@ def delete_portfolio(request: HttpRequest, portfolio_id: int) -> HttpResponse:
 def github_token(request: HttpRequest) -> HttpResponse:
     """What the controller's GitHub token is, and what GitHub says about it, but never the token itself."""
     _check_staff(request)
-    context: dict[str, Any] = {"has_token": bool(settings.GITHUB_TOKEN), "file": settings.GITHUB_TOKEN_FILE}
-    if settings.GITHUB_TOKEN:
+    context: dict[str, Any] = {
+        "has_token": bool(settings.SWACTORY_GITHUB_TOKEN),
+        "file": settings.SWACTORY_GITHUB_TOKEN_FILE,
+    }
+    if settings.SWACTORY_GITHUB_TOKEN:
         context["kind"] = github.token_kind()
         try:
             context["info"] = github.token_info()

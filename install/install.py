@@ -1,0 +1,962 @@
+#!/usr/bin/env python3
+"""Install swactory on this host.
+
+Run it as ``sudo ./install/install.py`` from a checkout of the repository.
+It writes the env file, the Compose file, the systemd
+unit and ``/usr/local/sbin/swactory-upgrade``, creates the data directories,
+gets the image and starts the service.
+Running ``sudo swactory-upgrade`` (or ``git pull`` and this script) is the
+upgrade; ``--dry-run`` prints the env file it would write and changes nothing,
+``--check`` checks the installed stack's health, and ``--uninstall`` (with
+``--purge``) removes it again.
+
+It uses only the standard library and runs on the host's own Python, so it must
+keep working on Python 3.12 (Ubuntu 24.04's): ruff checks it against 3.12.
+"""
+
+import argparse
+import dataclasses
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+REPO_DIR = Path(__file__).resolve().parent.parent
+IMAGE_REPOSITORY = "ghcr.io/skissane/swactory"
+# What --build tags its images as, followed by ``:local-<commit>``.
+LOCAL_IMAGE_REPOSITORY = "swactory"
+WEB_PORT = 8387
+SERVICE = "swactory"
+UPGRADE_SERVICE = f"{SERVICE}-upgrade.service"
+UPGRADE_PATH = f"{SERVICE}-upgrade.path"
+# The swactory user and group inside the image (see the Dockerfile).
+APP_UID = 10001
+APP_GID = 10001
+# How many of swactory's images to keep when pruning older ones.
+IMAGES_KEPT = 3
+
+
+@dataclasses.dataclass(frozen=True)
+class Paths:
+    """Where install.py puts things on the host; tests point them somewhere else."""
+
+    compose_dir: Path = Path("/opt/swactory")
+    config_dir: Path = Path("/etc/opt/swactory")
+    state_dir: Path = Path("/var/opt/swactory")
+    unit_file: Path = Path(f"/etc/systemd/system/{SERVICE}.service")
+    upgrade_script: Path = Path("/usr/local/sbin/swactory-upgrade")
+
+    @property
+    def compose_file(self) -> Path:
+        return self.compose_dir / "compose.yaml"
+
+    @property
+    def env_file(self) -> Path:
+        return self.config_dir / "swactory.env"
+
+    @property
+    def data_dir(self) -> Path:
+        return self.state_dir / "db"
+
+    @property
+    def upgrade_dir(self) -> Path:
+        return self.state_dir / "upgrade"
+
+    @property
+    def upgrade_unit_file(self) -> Path:
+        return self.unit_file.parent / UPGRADE_SERVICE
+
+    @property
+    def upgrade_path_file(self) -> Path:
+        return self.unit_file.parent / UPGRADE_PATH
+
+
+ENV_FILE = Paths().env_file
+
+# The env file's keys, in the order install.py writes them.
+ENV_KEYS = (
+    "SWACTORY_IMAGE",
+    "SWACTORY_DATA_DIR",
+    "SWACTORY_UPGRADE_DIR",
+    "SWACTORY_TIME_ZONE",
+    "SWACTORY_WEB_PORT",
+)
+
+# Written on first install only, since the migrate service uses it only to create the admin user.
+PASSWORD_KEY = "SWACTORY_INITIAL_ADMIN_PASSWORD"
+
+# Optional: set only by their flags, then kept.
+PUBLIC_HOSTS_KEY = "SWACTORY_PUBLIC_HOSTS"
+GITHUB_TOKEN_KEY = "SWACTORY_GITHUB_TOKEN"
+
+# One hostname, as settings.py accepts it.
+HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
+
+
+class InstallError(Exception):
+    """Something stops the install; the message says what, for the user."""
+
+
+# --- Parsing `ip -j` output -----------------------------------------------------------------------------------------
+
+
+# --- Probing the IP range with ARP --------------------------------------------------------------------------------
+
+ETH_P_ARP = 0x0806
+BROADCAST_MAC = b"\xff" * 6
+
+
+# --- The env file -------------------------------------------------------------------------------------------------
+
+
+def parse_env_file(text: str) -> dict[str, str]:
+    """Parse ``KEY=value`` lines, skipping blank lines and comments."""
+    values = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value.strip()
+    return values
+
+
+def render_env_file(values: Mapping[str, str]) -> str:
+    """The env file's text: the known keys in order, then any others the file already had."""
+    lines = [
+        "# swactory's settings for this host, written by install.py.",
+        "# Kept on later runs; see compose/example.env.",
+    ]
+    ordered = (*ENV_KEYS, PUBLIC_HOSTS_KEY, GITHUB_TOKEN_KEY, PASSWORD_KEY)
+    known = [key for key in ordered if key in values]
+    extra = sorted(key for key in values if key not in ordered)
+    lines.extend(f"{key}={values[key]}" for key in [*known, *extra])
+    return "\n".join(lines) + "\n"
+
+
+def time_zone_from_localtime(target: str) -> str | None:
+    """The zone name from the target of the ``/etc/localtime`` symlink, such as ``Etc/UTC``."""
+    marker = "/zoneinfo/"
+    if marker not in target:
+        return None
+    return target.split(marker, 1)[1].removeprefix("posix/") or None
+
+
+def required_variables(compose: str) -> set[str]:
+    """The variables a Compose file can't do without: those it uses as ``${NAME:?message}``."""
+    return set(re.findall(r"\$\{(\w+):\?", compose))
+
+
+# --- The systemd unit and the images ------------------------------------------------------------------------------
+
+
+def compose_command(docker: str, paths: Paths, env_file: Path) -> list[str]:
+    """The start of every ``docker compose`` command for the installed stack."""
+    return [docker, "compose", "--env-file", str(env_file), "-f", str(paths.compose_file)]
+
+
+def render_unit(docker: str, paths: Paths, env_file: Path) -> str:
+    """The systemd unit that starts the Compose stack at boot and stops it at shutdown."""
+    compose = " ".join(compose_command(docker, paths, env_file))
+    return f"""# Written by swactory's install.py; it's replaced on every run.
+[Unit]
+Description=swactory controller
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory={paths.compose_dir}
+ExecStart={compose} up -d --remove-orphans
+ExecStop={compose} down
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def render_upgrade_script(repo_dir: Path) -> str:
+    """The wrapper installed at /usr/local/sbin/swactory-upgrade, pointing at this checkout."""
+    script = shlex.quote(str(repo_dir / "install" / "upgrade.py"))
+    return (
+        "#!/bin/sh\n"
+        "# Written by swactory's install.py; it's replaced on every run.\n"
+        f'exec /usr/bin/env python3 {script} "$@"\n'
+    )
+
+
+def render_upgrade_path(request_file: Path) -> str:
+    """The systemd path unit that triggers swactory-upgrade.service when the request file changes."""
+    return f"""# Written by swactory's install.py; it's replaced on every run.
+[Unit]
+Description=Watch for swactory upgrade requests
+
+[Path]
+PathChanged={request_file}
+Unit={UPGRADE_SERVICE}
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def render_upgrade_service(upgrade_dir: Path, upgrade_script: Path, repo_dir: Path) -> str:
+    """The systemd oneshot service that runs swactory-upgrade and records its status."""
+    runner = shlex.quote(str(repo_dir / "install" / "upgrade.py"))
+    dir_arg = shlex.quote(str(upgrade_dir))
+    script_arg = shlex.quote(str(upgrade_script))
+    return f"""# Written by swactory's install.py; it's replaced on every run.
+[Unit]
+Description=Upgrade swactory
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30min
+ExecStart=/usr/bin/env python3 {runner} --service --upgrade-dir {dir_arg} --upgrade-script {script_arg}
+"""
+
+
+@dataclasses.dataclass(frozen=True)
+class Image:
+    """One line of ``docker image ls --format '{{json .}}'``."""
+
+    reference: str
+    created: datetime
+
+
+def parse_images(text: str) -> list[Image]:
+    """Parse ``docker image ls --format '{{json .}}'`` output, skipping untagged images."""
+    images = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        entry: dict[str, Any] = json.loads(line)
+        repository, tag = entry.get("Repository", ""), entry.get("Tag", "")
+        if "<none>" in (repository, tag):
+            continue
+        # Such as "2026-11-29 10:00:00 +0000 UTC": the zone's name at the end is redundant.
+        created = datetime.strptime(entry["CreatedAt"].rsplit(" ", 1)[0], "%Y-%m-%d %H:%M:%S %z")
+        images.append(Image(f"{repository}:{tag}", created))
+    return images
+
+
+def is_swactory_image(reference: str) -> bool:
+    """Whether install.py pulled or built the image: a ``sha-`` tag from GHCR or a ``local-`` one from --build."""
+    repository, _, tag = reference.rpartition(":")
+    return (repository == IMAGE_REPOSITORY and tag.startswith("sha-")) or (
+        repository == LOCAL_IMAGE_REPOSITORY and tag.startswith("local-")
+    )
+
+
+def images_to_prune(images: Iterable[Image], current: str, keep: int = IMAGES_KEPT) -> list[str]:
+    """swactory's images other than the ``keep`` newest, never including the one in use."""
+    ours = sorted(
+        (image for image in images if is_swactory_image(image.reference)), key=lambda image: image.created, reverse=True
+    )
+    return [image.reference for image in ours[keep:] if image.reference != current]
+
+
+# --- Talking to the host ------------------------------------------------------------------------------------------
+
+
+class System:
+    """Everything install.py reads from or does to the host, so tests can replace it."""
+
+    def run(self, args: Sequence[str], *, timeout: float = 60, show_output: bool = False) -> str:
+        """Run a command and return its output, raising InstallError if it can't run or fails.
+
+        With ``show_output``, the command writes to the terminal instead (for progress, such as a pull's), and
+        this returns "".
+        """
+        capture = not show_output
+        try:
+            result = subprocess.run(list(args), capture_output=capture, text=True, timeout=timeout)
+        except FileNotFoundError:
+            raise InstallError(f"{args[0]}: command not found") from None
+        except subprocess.TimeoutExpired:
+            raise InstallError(f"`{' '.join(args)}` took too long") from None
+        if result.returncode != 0:
+            detail = (result.stderr or "").strip() or f"exit status {result.returncode}"
+            raise InstallError(f"`{' '.join(args)}` failed: {detail}")
+        return result.stdout or ""
+
+    def succeeds(self, args: Sequence[str]) -> bool:
+        """Whether a command runs and exits with status 0, such as ``systemctl is-active``."""
+        try:
+            return subprocess.run(list(args), capture_output=True, timeout=60).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def which(self, command: str) -> str | None:
+        return shutil.which(command)
+
+    def is_root(self) -> bool:
+        return os.geteuid() == 0
+
+    def time_zone(self) -> str | None:
+        try:
+            zone = time_zone_from_localtime(os.readlink("/etc/localtime"))
+        except OSError:
+            zone = None
+        if zone is None:
+            try:
+                zone = Path("/etc/timezone").read_text(encoding="utf-8").strip() or None
+            except OSError:
+                zone = None
+        return zone
+
+    def read_env_file(self, path: Path) -> dict[str, str] | None:
+        try:
+            return parse_env_file(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+
+    def interactive(self) -> bool:
+        return sys.stdin.isatty()
+
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def http_get(self, url: str) -> tuple[int, str]:
+        """The status and body of a GET, with status 0 and the reason if there's no answer at all."""
+        try:
+            with urllib.request.urlopen(url, timeout=10) as response:
+                return response.status, response.read().decode(errors="replace")
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode(errors="replace")
+        except OSError as error:
+            return 0, str(getattr(error, "reason", error))
+
+    def ask(self, prompt: str) -> str:
+        # On stderr, like the rest of the conversation, so stdout has only the env file.
+        print(prompt, end="", file=sys.stderr, flush=True)
+        return input()
+
+    def warn(self, message: str) -> None:
+        print(f"install.py: warning: {message}", file=sys.stderr)
+
+    def say(self, message: str) -> None:
+        print(message, flush=True)
+
+    # Files and directories. Tests use these as they are, on a temporary directory, except for chown.
+
+    def read_text(self, path: Path) -> str | None:
+        try:
+            return path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return None
+
+    def write_file(self, path: Path, text: str, mode: int) -> bool:
+        """Write ``text`` to ``path`` with ``mode`` (atomically, by renaming), unless it's there already.
+
+        Returns whether anything changed.
+        """
+        if self.read_text(path) == text and (path.stat().st_mode & 0o7777) == mode:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.tmp")
+        fd = os.open(temporary, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, mode)
+        with os.fdopen(fd, "w") as file:
+            file.write(text)
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+        return True
+
+    def make_dir(self, path: Path, mode: int, owner: tuple[int, int] | None = None) -> None:
+        """Create ``path`` if it's missing, and set its owner and mode (with no umask) either way."""
+        path.mkdir(parents=True, exist_ok=True)
+        if owner is not None:
+            # Before the mode, so changing the owner can't clear the setgid bit.
+            self.chown(path, *owner)
+        os.chmod(path, mode)
+
+    def ensure_file(self, path: Path, mode: int, owner: tuple[int, int] | None = None) -> None:
+        """Create ``path`` empty if missing, and set its owner and mode only when they differ."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+            os.close(fd)
+        st = path.stat()
+        if owner is not None and (st.st_uid, st.st_gid) != owner:
+            self.chown(path, *owner)
+        if (st.st_mode & 0o7777) != mode:
+            os.chmod(path, mode)
+
+    def chown(self, path: Path, uid: int, gid: int) -> None:
+        os.chown(path, uid, gid)
+
+    def exists(self, path: Path) -> bool:
+        return path.exists()
+
+    def remove(self, path: Path) -> bool:
+        """Remove a file or a whole directory, returning whether there was one."""
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+            return True
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        return True
+
+
+# --- Putting it together ------------------------------------------------------------------------------------------
+
+
+def preflight(system: System) -> None:
+    """Check Docker and its Compose plugin are installed and the daemon is running."""
+    system.run(["docker", "version", "--format", "{{.Server.Version}}"])
+    system.run(["docker", "compose", "version", "--short"])
+
+
+def parse_public_hosts(text: str) -> str:
+    """``--public-hosts``'s comma-separated hostnames, checked and lowercased."""
+    hosts = [host.strip().lower() for host in text.split(",") if host.strip()]
+    for host in hosts:
+        if not HOSTNAME.fullmatch(host):
+            raise InstallError(f"--public-hosts: {host}: not a hostname")
+    return ",".join(hosts)
+
+
+def parse_github_token(text: str) -> str:
+    """``--github-token``'s token, checked so that it can't break the env file."""
+    token = text.strip()
+    if token and not re.fullmatch(r"[A-Za-z0-9_.-]+", token):
+        raise InstallError("--github-token: invalid token format")
+    return token
+
+
+def generate_password() -> str:
+    """The admin user's initial password."""
+    return secrets.token_urlsafe(16)
+
+
+def build_env(
+    system: System,
+    *,
+    existing: Mapping[str, str] | None,
+    public_hosts: str | None,
+    github_token: str | None,
+    image: str,
+    data_dir: Path,
+    upgrade_dir: Path,
+) -> dict[str, str]:
+    """The env file's values.
+
+    An existing env file is kept, with only the values it's missing filled in.
+    The image is always the one this run installs, since re-running install.py is the upgrade.
+    The admin user's initial password is generated on first install only: after that the user exists already.
+    """
+    previous = existing or {}
+    values = dict(previous)
+    values["SWACTORY_IMAGE"] = image
+    if existing is None:
+        values[PASSWORD_KEY] = generate_password()
+    for key in ENV_KEYS:
+        if key in values:
+            continue
+        match key:
+            case "SWACTORY_DATA_DIR":
+                values[key] = str(data_dir)
+            case "SWACTORY_UPGRADE_DIR":
+                values[key] = str(upgrade_dir)
+            case "SWACTORY_TIME_ZONE":
+                zone = system.time_zone()
+                if zone is None:
+                    system.warn("can't determine the host's time zone; using UTC")
+                values[key] = zone or "UTC"
+            case "SWACTORY_WEB_PORT":
+                values[key] = str(WEB_PORT)
+            case _:
+                raise AssertionError(key)
+    for key, given, parser in (
+        (PUBLIC_HOSTS_KEY, public_hosts, parse_public_hosts),
+        (GITHUB_TOKEN_KEY, github_token, parse_github_token),
+    ):
+        setting = previous.get(key, "") if given is None else parser(given)
+        values.pop(key, None)
+        if setting:
+            values[key] = setting
+    return values
+
+
+def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="install.py",
+        description="Install or upgrade swactory on this host, or with --uninstall remove it.",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="print the env file it would write, and change nothing")
+    parser.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    parser.add_argument(
+        "--public-hosts",
+        metavar="HOSTS",
+        help="comma-separated hostnames an HTTPS proxy also serves the UI at, kept until given again ('' for none)",
+    )
+    parser.add_argument(
+        "--github-token",
+        metavar="TOKEN",
+        help="the token that checks repositories exist, kept until given again ('' for none)",
+    )
+    image = parser.add_mutually_exclusive_group()
+    image.add_argument(
+        "--image",
+        help=f"the image to run (default: {IMAGE_REPOSITORY}:sha-<the checkout's commit>), such as an earlier one",
+    )
+    image.add_argument(
+        "--build",
+        action="store_true",
+        help=f"build the image from the checkout, as {LOCAL_IMAGE_REPOSITORY}:local-<commit>, instead of pulling it",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="check the installed stack's health, and change nothing (exits 1 if a check doesn't pass)",
+    )
+    parser.add_argument(
+        "--wait",
+        type=int,
+        default=CHECK_WAIT,
+        metavar="SECONDS",
+        help=f"with --check, how long to wait for checks that need the stack to run a while (default: {CHECK_WAIT})",
+    )
+    parser.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="stop and remove the service, /opt/swactory and /usr/local/sbin/swactory-upgrade",
+    )
+    parser.add_argument(
+        "--purge",
+        action="store_true",
+        help="with --uninstall, also delete the settings and the database (/etc/opt/swactory and /var/opt/swactory)",
+    )
+    parser.add_argument("--env-file", type=Path, help=f"the env file (default: {ENV_FILE})")
+    return parser.parse_args(argv)
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """What a run works out before it changes anything."""
+
+    values: dict[str, str]
+    first_install: bool
+    commit: str
+
+
+def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Path) -> Settings:
+    """Check the arguments and the host, and work out the env file's values."""
+    existing = system.read_env_file(env_file)
+    preflight(system)
+    commit = head_commit(system, REPO_DIR)
+    if args.image:
+        image = args.image
+    elif args.build:
+        image = f"{LOCAL_IMAGE_REPOSITORY}:local-{commit}"
+    else:
+        image = f"{IMAGE_REPOSITORY}:sha-{commit}"
+    values = build_env(
+        system,
+        existing=existing,
+        public_hosts=args.public_hosts,
+        github_token=args.github_token,
+        image=image,
+        data_dir=paths.data_dir,
+        upgrade_dir=paths.upgrade_dir,
+    )
+    return Settings(values=values, first_install=existing is None, commit=commit)
+
+
+def find_docker(system: System) -> str:
+    """The docker command's full path, for the systemd unit."""
+    docker = system.which("docker")
+    if docker is None:
+        raise InstallError("docker: command not found")
+    return docker
+
+
+def get_image(system: System, docker: str, image: str, *, build: bool, commit: str) -> None:
+    """Build the image from the checkout, or pull it unless it's here already (its tag names one commit)."""
+    if build:
+        # Plain `docker build` silently falls back to the deprecated legacy builder without the buildx plugin,
+        # which Ubuntu packages separately.
+        if not system.succeeds([docker, "buildx", "version"]):
+            raise InstallError("docker buildx not found; install docker-buildx")
+        system.say(f"Building {image} from {REPO_DIR}")
+        system.run(
+            [
+                docker,
+                "buildx",
+                "build",
+                "--load",
+                "--build-arg",
+                f"SWACTORY_COMMIT_ID={commit}",
+                "-t",
+                image,
+                str(REPO_DIR),
+            ],
+            timeout=3600,
+            show_output=True,
+        )
+        return
+    if system.succeeds([docker, "image", "inspect", image]):
+        return
+    system.say(f"Pulling {image}")
+    try:
+        system.run([docker, "pull", image], timeout=1800, show_output=True)
+    except InstallError as error:
+        raise InstallError(f"{error}\nIf CI hasn't published this commit's image yet, use --build") from None
+
+
+def prune_images(system: System, docker: str, current: str) -> None:
+    """Remove swactory's images other than the newest few, never the one in use."""
+    listing = system.run([docker, "image", "ls", "--format", "{{json .}}"])
+    for reference in images_to_prune(parse_images(listing), current):
+        try:
+            system.run([docker, "image", "rm", reference])
+        except InstallError as error:
+            system.warn(f"can't remove old image {reference}: {error}")
+        else:
+            system.say(f"Removed old image {reference}")
+
+
+def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Path, settings: Settings) -> None:
+    """Write the files, get the image and (re)start the service."""
+    values = settings.values
+    compose = system.read_text(REPO_DIR / "compose" / "compose.yaml")
+    if compose is None:
+        raise InstallError(f"{REPO_DIR / 'compose' / 'compose.yaml'} not found")
+    missing = sorted(required_variables(compose) - set(values))
+    if missing:
+        raise InstallError(f"compose.yaml requires variables install.py doesn't set: {', '.join(missing)}")
+    docker = find_docker(system)
+    image = values["SWACTORY_IMAGE"]
+    # First, so a failed pull leaves the host as it was.
+    get_image(system, docker, image, build=args.build, commit=settings.commit)
+
+    system.make_dir(paths.compose_dir, 0o755)
+    changed = system.write_file(paths.compose_file, compose, 0o644)
+    system.make_dir(env_file.parent, 0o755)
+    # Only root reads it: it has the admin user's initial password.
+    changed |= system.write_file(env_file, render_env_file(values), 0o600)
+    data_dir = Path(values["SWACTORY_DATA_DIR"])
+    # Only the containers' user and root read the database, which has password hashes and logs in it.
+    for directory in (data_dir, data_dir / "backups"):
+        system.make_dir(directory, 0o700, owner=(APP_UID, APP_GID))
+    upgrade_dir = Path(values["SWACTORY_UPGRADE_DIR"])
+    system.make_dir(upgrade_dir, 0o755)
+    request_file = upgrade_dir / "request"
+    system.ensure_file(request_file, 0o660, owner=(APP_UID, APP_GID))
+    system.run(
+        [sys.executable, str(REPO_DIR / "install" / "upgrade.py"), "--init-status", "--upgrade-dir", str(upgrade_dir)]
+    )
+    changed |= system.write_file(paths.unit_file, render_unit(docker, paths, env_file), 0o644)
+    system.write_file(paths.upgrade_script, render_upgrade_script(REPO_DIR), 0o755)
+    system.write_file(
+        paths.upgrade_unit_file,
+        render_upgrade_service(upgrade_dir, paths.upgrade_script, REPO_DIR),
+        0o644,
+    )
+    upgrade_path_changed = system.write_file(paths.upgrade_path_file, render_upgrade_path(request_file), 0o644)
+
+    system.run(["systemctl", "daemon-reload"])
+    system.run(["systemctl", "enable", "--quiet", SERVICE])
+    upgrade_path_active = system.succeeds(["systemctl", "is-active", "--quiet", UPGRADE_PATH])
+    system.run(["systemctl", "enable", "--now", "--quiet", UPGRADE_PATH])
+    if upgrade_path_changed and upgrade_path_active:
+        system.run(["systemctl", "restart", UPGRADE_PATH])
+    running = system.succeeds(["systemctl", "is-active", "--quiet", SERVICE])
+    if running and not (changed or args.build):
+        system.say(f"{SERVICE} is already running and up to date")
+    else:
+        action = "restart" if running else "start"
+        system.say(f"{'Restarting' if running else 'Starting'} {SERVICE} ({image})")
+        try:
+            system.run(["systemctl", action, SERVICE], timeout=1800)
+        except InstallError as error:
+            raise InstallError(f"{error}\nSee: journalctl -u {SERVICE}") from None
+    prune_images(system, docker, image)
+
+    system.say(f"Web UI: http://127.0.0.1:{values['SWACTORY_WEB_PORT']}/ (on this host)")
+    for host in filter(None, values.get(PUBLIC_HOSTS_KEY, "").split(",")):
+        system.say(f"Web UI: https://{host}/")
+    system.say("Health check: sudo ./install/install.py --check")
+    if settings.first_install and PASSWORD_KEY in values:
+        system.say(f"Admin user: admin\nInitial password: {values[PASSWORD_KEY]}\nChange it after logging in.")
+
+
+def confirm(system: System, question: str, *, yes: bool, flag: str) -> None:
+    """Ask a yes/no question unless ``yes``, stopping the install unless the answer's yes."""
+    if yes:
+        return
+    if not system.interactive():
+        raise InstallError(f"no terminal to prompt on; use --yes to confirm {flag}")
+    if system.ask(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
+        raise InstallError("aborted")
+
+
+def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: Path) -> None:
+    """Stop and remove the service, Compose file and swactory-upgrade; with ``--purge``, settings and data too."""
+    values = system.read_env_file(env_file) or {}
+    if args.purge:
+        confirm(
+            system,
+            f"Delete the settings and database ({paths.config_dir}, {paths.state_dir})?",
+            yes=args.yes,
+            flag="--purge",
+        )
+    reload_systemd = False
+    if system.exists(paths.upgrade_path_file):
+        system.say(f"Stopping and disabling {UPGRADE_PATH}")
+        system.run(["systemctl", "disable", "--now", "--quiet", UPGRADE_PATH], timeout=600)
+        system.remove(paths.upgrade_path_file)
+        reload_systemd = True
+    if system.exists(paths.upgrade_unit_file):
+        system.run(["systemctl", "stop", "--quiet", UPGRADE_SERVICE], timeout=600)
+        system.remove(paths.upgrade_unit_file)
+        reload_systemd = True
+    if system.exists(paths.unit_file):
+        system.say(f"Stopping and disabling {SERVICE}")
+        system.run(["systemctl", "disable", "--now", "--quiet", SERVICE], timeout=600)
+        system.remove(paths.unit_file)
+        reload_systemd = True
+    elif system.exists(paths.compose_file) and system.exists(env_file):
+        system.run([*compose_command(find_docker(system), paths, env_file), "down"], timeout=600)
+    if reload_systemd:
+        system.run(["systemctl", "daemon-reload"])
+    for path in (
+        paths.compose_dir,
+        paths.upgrade_script,
+        *((env_file, paths.config_dir, paths.state_dir) if args.purge else ()),
+    ):
+        if system.remove(path):
+            system.say(f"Removed {path}")
+    for key in ("SWACTORY_DATA_DIR", "SWACTORY_UPGRADE_DIR"):
+        directory = values.get(key)
+        if (
+            args.purge
+            and directory
+            and not Path(directory).is_relative_to(paths.state_dir)
+            and system.exists(Path(directory))
+        ):
+            system.warn(f"not removing {directory} (outside {paths.state_dir})")
+    if not args.purge:
+        system.say(f"Kept {paths.config_dir} and {paths.state_dir} (use --purge to remove them)")
+    system.say("Kept the Docker images")
+
+
+# --- Health check (--check) ---------------------------------------------------------------------------------------
+
+# How long --check waits, by default, for checks that are pending because the stack has only just started.
+CHECK_WAIT = 300
+# Between rounds, which take a second or two themselves (`docker compose ps`).
+CHECK_POLL = 1
+OK, PENDING, FAILED = "ok", "pending", "failed"
+
+
+@dataclasses.dataclass(frozen=True)
+class CheckResult:
+    name: str
+    status: str
+    detail: str
+
+
+def parse_compose_ps(text: str) -> dict[str, dict[str, Any]]:
+    """``docker compose ps --format json``'s containers by service: one object per line, or (before Compose
+    2.21) a list."""
+    text = text.strip()
+    if text.startswith("["):
+        containers = json.loads(text)
+    else:
+        containers = [json.loads(line) for line in text.splitlines() if line.strip()]
+    return {container["Service"]: container for container in containers}
+
+
+def check_containers(containers: Mapping[str, Mapping[str, Any]]) -> CheckResult:
+    """migrate has exited with status 0, and web is running and healthy."""
+    problems: list[str] = []
+    waiting: list[str] = []
+    migrate = containers.get("migrate")
+    if migrate is None:
+        problems.append("migrate missing")
+    elif migrate.get("State") == "running":
+        waiting.append("migrate running")
+    elif migrate.get("State") != "exited" or migrate.get("ExitCode") != 0:
+        problems.append(f"migrate {migrate.get('State')} (exit status {migrate.get('ExitCode')})")
+    web = containers.get("web")
+    if web is None:
+        problems.append("web missing")
+    elif web.get("State") != "running":
+        problems.append(f"web {web.get('State')}")
+    elif web.get("Health") == "starting":
+        waiting.append("web starting")
+    elif web.get("Health") != "healthy":
+        problems.append(f"web {web.get('Health') or 'has no health status'}")
+    if problems:
+        return CheckResult("Containers", FAILED, "; ".join(problems))
+    if waiting:
+        return CheckResult("Containers", PENDING, "; ".join(waiting))
+    return CheckResult("Containers", OK, "migrate exited 0, web healthy")
+
+
+def listening_hosts(text: str, port: int) -> list[str]:
+    """The local addresses that listen on TCP ``port``, from ``ss -Hltn``."""
+    hosts = []
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        host, _, listen_port = fields[3].rpartition(":")
+        if listen_port == str(port):
+            hosts.append(host.strip("[]").partition("%")[0])
+    return hosts
+
+
+def check_web_port(hosts: Sequence[str], port: int) -> CheckResult:
+    """Nothing listens on the web port except on a loopback address, so other machines can't reach the UI."""
+    name = "Web port"
+    exposed = []
+    for host in hosts:
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            exposed.append(host)
+    if exposed:
+        return CheckResult(name, FAILED, f"port {port} listening on non-loopback {', '.join(exposed)}")
+    return CheckResult(name, OK, f"port {port} listening on loopback only")
+
+
+def check_web(status: int, body: str, url: str) -> CheckResult:
+    """The web UI's /healthz/ answers through the published port."""
+    if status == 200:
+        return CheckResult("Web UI", OK, f"{url}: 200 OK")
+    if status == 0:
+        return CheckResult("Web UI", FAILED, f"{url}: {body}")
+    return CheckResult("Web UI", FAILED, f"{url}: HTTP {status}: {body.strip()[:200]}")
+
+
+def health_checks(system: System, paths: Paths, env_file: Path, values: Mapping[str, str]) -> list[CheckResult]:
+    """One round of every check, from the host."""
+    docker = find_docker(system)
+    compose = compose_command(docker, paths, env_file)
+    results = []
+    active = system.succeeds(["systemctl", "is-active", "--quiet", SERVICE])
+    results.append(CheckResult("Service", OK if active else FAILED, "active" if active else "not active"))
+
+    try:
+        containers = parse_compose_ps(system.run([*compose, "ps", "--all", "--format", "json"]))
+    except (InstallError, ValueError, KeyError) as error:
+        containers = {}
+        results.append(CheckResult("Containers", FAILED, f"docker compose ps failed: {error}"))
+    else:
+        results.append(check_containers(containers))
+
+    port = int(values.get("SWACTORY_WEB_PORT", WEB_PORT))
+    try:
+        results.append(check_web_port(listening_hosts(system.run(["ss", "-Hltn"]), port), port))
+    except InstallError as error:
+        results.append(CheckResult("Web port", FAILED, f"ss failed: {error}"))
+    url = f"http://127.0.0.1:{port}/healthz/"
+    web = check_web(*system.http_get(url), url)
+    if web.status == FAILED and containers.get("web", {}).get("Health") == "starting":
+        # Gunicorn isn't answering yet after a (re)start: wait for it, as Docker's own healthcheck does.
+        web = dataclasses.replace(web, status=PENDING)
+    results.append(web)
+
+    return results
+
+
+def check(args: argparse.Namespace, system: System, paths: Paths, env_file: Path) -> None:
+    """Run the health checks, waiting up to ``args.wait`` seconds for pending ones, and print the results."""
+    values = system.read_env_file(env_file)
+    if values is None:
+        raise InstallError(f"not installed ({env_file} not found)")
+    deadline = system.now() + args.wait
+    last = ""
+    while True:
+        results = health_checks(system, paths, env_file, values)
+        statuses = {result.status for result in results}
+        if PENDING not in statuses or FAILED in statuses or system.now() >= deadline:
+            break
+        waiting = "; ".join(f"{result.name} ({result.detail})" for result in results if result.status == PENDING)
+        if waiting != last:
+            system.say(f"Waiting: {waiting}")
+            last = waiting
+        system.sleep(CHECK_POLL)
+    for result in results:
+        system.say(f"{result.status.upper():8} {result.name}: {result.detail}")
+    bad = [result for result in results if result.status != OK]
+    if bad:
+        raise InstallError(f"{len(bad)} of {len(results)} checks failed")
+    system.say(f"All {len(results)} checks passed")
+
+
+def head_commit(system: System, repo_dir: Path) -> str:
+    """Return the checkout's HEAD commit.
+
+    As root without sudo (the upgrade service), git's ownership check rejects a checkout owned by another user,
+    so trust this one for this command only rather than changing anyone's git config.
+    """
+    return system.run(["git", "-c", f"safe.directory={repo_dir}", "-C", str(repo_dir), "rev-parse", "HEAD"]).strip()
+
+
+def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
+    """Do what the arguments ask."""
+    env_file = args.env_file or paths.env_file
+    if args.purge and not args.uninstall:
+        raise InstallError("--purge requires --uninstall")
+    if args.uninstall and args.dry_run:
+        raise InstallError("--dry-run can't be used with --uninstall")
+    if args.check and (args.uninstall or args.dry_run):
+        raise InstallError("--check can't be used with --uninstall or --dry-run")
+    if not args.dry_run and not system.is_root():
+        raise InstallError("must be run as root (use sudo)")
+    if args.uninstall:
+        uninstall(args, system, paths, env_file)
+        return
+    if args.check:
+        check(args, system, paths, env_file)
+        return
+    settings = settle(args, system, paths, env_file)
+    if args.dry_run:
+        system.say(f"# Would write {env_file}:")
+        values = dict(settings.values)
+        if GITHUB_TOKEN_KEY in values:
+            values[GITHUB_TOKEN_KEY] = "<redacted>"
+        system.say(render_env_file(values).removesuffix("\n"))
+        return
+    install(args, system, paths, env_file, settings)
+
+
+def main(argv: Sequence[str] | None = None, system: System | None = None, paths: Paths | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    try:
+        run(args, system or System(), paths or Paths())
+    except InstallError as error:
+        print(f"install.py: error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

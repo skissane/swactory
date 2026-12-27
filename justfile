@@ -1,8 +1,8 @@
 set minimum-version := '1.58.0'
 
 # The development server's port, which is SW in ASCII, and avoids the clashes of Django's 8000.
-# `just port=9000 run` changes it, and so does SWACTORY_PORT, for `run-worker` too.
-port := env('SWACTORY_PORT', '8387')
+# `just port=9000 run` changes it, and so does SWACTORY_WEB_PORT, for `run-worker` too.
+port := env('SWACTORY_WEB_PORT', '8387')
 
 # Runs repoutils from the repoutils dependency group alone, without the project
 # or its dev group, which the standard recipes that run repoutils don't need.
@@ -27,38 +27,54 @@ lock-check:
 sync:
     uv sync --group dev
 
-# Run the development server (DEBUG on, database and secret key in the current directory, GitHub token from `gh`), making an admin user the first time
+# Run the development server (DEBUG on, database and secret key in the repo root, GitHub token from `gh`), making an admin user the first time
 run *args:
-    DJANGO_DEBUG=true uv run python manage.py migrate --noinput
-    DJANGO_DEBUG=true uv run python manage.py ensure_superuser
-    DJANGO_DEBUG=true SWACTORY_GITHUB_TOKEN="${SWACTORY_GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}" uv run python manage.py runserver {{ quote(port) }} {{ args }}
+    uv run python manage.py migrate --noinput
+    uv run python manage.py ensure_superuser
+    SWACTORY_GITHUB_TOKEN="${SWACTORY_GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}" uv run python manage.py runserver {{ quote(port) }} {{ args }}
 
 # Run a worker for the development server, which `just run` starts (add --on-host to run agents on this machine, not in microVMs)
 [positional-arguments]
 run-worker *args='--isolate':
     #!/usr/bin/env bash
     set -euo pipefail
-    SWACTORY_WORKER_TOKEN="$(DJANGO_DEBUG=true uv run python manage.py worker_token development --verbosity 0)"
+    SWACTORY_WORKER_TOKEN="$(uv run python manage.py worker_token development --verbosity 0)"
     export SWACTORY_WORKER_TOKEN
     exec uv run swactory worker --controller http://127.0.0.1:{{ quote(port) }} --directory .worker "${@:---isolate}"
 
+# Check that compose/compose.yaml is valid with compose/example.env's values
+compose-check:
+    docker compose --env-file compose/example.env -f compose/compose.yaml config --quiet
+
 # Build the controller's container image
 docker-build:
-    docker build --tag swactory .
+    docker build --build-arg SWACTORY_COMMIT_ID="$(git rev-parse HEAD)" -t swactory .
 
-# Start the image from docker-build as deploy/compose.yaml does, and check that it answers
+# Start the image from docker-build as the web service, and check /healthz/ and a static file answer through the published port
 docker-smoke:
-    #!/usr/bin/env bash
-    set -euo pipefail
+    #!/usr/bin/env sh
+    set -eu
     name=swactory-smoke
-    docker rm --force "$name" >/dev/null 2>&1 || true
-    trap 'status=$?; [ "$status" -eq 0 ] || docker logs "$name"; docker rm --force "$name" >/dev/null' EXIT
-    docker run --detach --name "$name" --publish 127.0.0.1::8387 --read-only --tmpfs /tmp --cap-drop ALL \
-        --env DJANGO_SECRET_KEY=smoke --env DJANGO_ALLOWED_HOSTS=127.0.0.1 swactory \
-        sh -c 'swactory migrate_with_backup && swactory backup && exec gunicorn --bind 0.0.0.0:8387 --worker-tmp-dir /dev/shm --no-control-socket swactory.wsgi' >/dev/null
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    docker run -d --name "$name" -p 127.0.0.1::8387 --read-only --tmpfs /tmp --cap-drop ALL swactory \
+      sh -c 'python manage.py migrate_with_backup && exec gunicorn swactory.wsgi --config python:swactory.gunicorn_conf --bind 0.0.0.0:8387 --worker-tmp-dir /dev/shm --no-control-socket' >/dev/null
+    trap 'status=$?; [ "$status" -eq 0 ] || { docker logs "$name"; docker inspect -f "{{{{json .State}}" "$name"; }; docker rm -f "$name" >/dev/null' EXIT
     url="http://$(docker port "$name" 8387/tcp | head -n 1)"
-    curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors --output /dev/null "$url/api/health"
-    curl --fail --silent --show-error --output /dev/null "$url/static/core/app.css"
+    i=0
+    until curl -fs -o /dev/null "$url/healthz/"; do
+      if [ "$(docker inspect -f '{{{{.State.Running}}' "$name")" != true ]; then
+        echo "docker-smoke: the container exited" >&2
+        exit 1
+      fi
+      i=$((i + 1))
+      if [ "$i" -ge 60 ]; then
+        echo "docker-smoke: no healthy response from $url" >&2
+        exit 1
+      fi
+      sleep 1
+    done
+    curl -fsS -o /dev/null "$url/static/core/app.css"
+    echo "docker-smoke: OK"
 
 # Run the test suite
 test:
@@ -154,7 +170,7 @@ just-fmt:
 just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
-# Type-check src and tests with mypy (strict; see pyproject.toml's [tool.mypy])
+# Type-check src, install and tests with mypy (strict; see pyproject.toml's [tool.mypy])
 mypy:
     uv run --group dev mypy
 
@@ -298,4 +314,4 @@ actions-lock:
 fix: fmt just-fmt templates-fmt lint-fix requirements-fix doubled-spaces-fix pins-fix actions-lock
 
 # Run everything CI's build, test and coverage jobs run (except the PR-only patch coverage), on this machine's Python and OS
-ci: lock-check sync check coverage
+ci: lock-check sync check coverage compose-check docker-build docker-smoke

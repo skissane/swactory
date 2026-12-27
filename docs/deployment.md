@@ -7,33 +7,42 @@ These steps are for Linux with systemd.
 
 ## The controller
 
-Install [Docker](https://docs.docker.com/engine/install/) with its Compose plugin.
-Then clone the repository and run the installer:
+You need [Docker](https://docs.docker.com/engine/install/) with its Compose plugin, and Python 3.12 or later.
+Clone the repository as yourself, not as root, and run the installer from it:
 
 ```sh
 git clone https://github.com/skissane/swactory
-sudo swactory/deploy/install-controller
+cd swactory
+sudo ./install/install.py
 ```
 
 It pulls the image that CI built from the commit that's checked out, so CI must have finished with that commit.
-To build the image on this machine instead, add `--build`.
-It then starts the controller as the `swactory` systemd service, and prints the password of the `admin` user, once.
+To build the image on this machine instead, add `--build`, which needs the buildx plugin.
+It then starts the `swactory` systemd service, and prints the password of the `admin` user, once.
+Change that password after you log in.
 
 | Path | Holds |
 | --- | --- |
-| `/etc/swactory/controller.env` | The settings, with a secret key that the installer made |
-| `/etc/swactory/compose.yaml`, `/etc/swactory/image.env` | What Docker runs, which each install replaces |
-| `/var/lib/swactory` | The database and its backups |
+| `/etc/opt/swactory/swactory.env` | The settings, which later runs keep |
+| `/opt/swactory/compose.yaml` | What Docker runs, which each run replaces |
+| `/var/opt/swactory/db` | The database, its backups and the secret key |
+| `/usr/local/sbin/swactory-upgrade` | The command that upgrades it |
 
-After you change the settings, run `sudo systemctl restart swactory`.
-Set `SWACTORY_GITHUB_TOKEN` there so that the controller can check that repositories exist, as the [README](../README.md#how-it-works) describes.
-`SWACTORY_PORT` replaces the port, which is 8387.
+These options change a setting, and a later run keeps it until you give the option again:
 
-`deploy/manage` runs a management command in the container.
+- `--github-token=TOKEN` lets the controller check that repositories exist, as the [README](../README.md#how-it-works) describes.
+- `--public-hosts=HOSTS` names the hosts that [an HTTPS proxy](#https) serves it at.
+
+To change the port, edit `SWACTORY_WEB_PORT` in the settings and run `sudo systemctl restart swactory`.
+
+To check that it's all working, run `sudo ./install/install.py --check`.
+`--dry-run` shows the settings that an install would write, without changing anything.
+
+Management commands run in the container.
 For example, this changes the password of `admin`:
 
 ```sh
-sudo swactory/deploy/manage changepassword admin
+sudo docker exec -it swactory-web-1 python manage.py changepassword admin
 ```
 
 ## Reaching it from other machines
@@ -64,14 +73,12 @@ swactory.example.com {
 }
 ```
 
-Then change these lines of `/etc/swactory/controller.env`, and restart the controller:
+Then tell the controller its name:
 
 ```sh
-DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1,swactory.example.com
-DJANGO_HTTPS=true
+sudo ./install/install.py --public-hosts=swactory.example.com
 ```
 
-`DJANGO_HTTPS` makes browsers send the login cookie only over HTTPS, so some browsers can't then log in through an SSH tunnel.
 Anyone who can log in can run agents on your repositories, so keep the site on a private network or behind another login where you can.
 Workers must still get through any login that you put in front of `/api/worker/`.
 
@@ -109,14 +116,14 @@ A worker has no terminal, so an agent that isn't signed in fails its jobs.
 On the controller, make a token for the worker, which it prints once:
 
 ```sh
-sudo swactory/deploy/manage worker_token my-worker
+sudo docker exec swactory-web-1 python manage.py worker_token my-worker
 ```
 
 Back on the worker's machine, clone the repository and install the service, which asks for the controller's URL and the token:
 
 ```sh
 git clone https://github.com/skissane/swactory ~/swactory
-~/swactory/deploy/install-worker
+~/swactory/install/install_worker.py
 sudo loginctl enable-linger "$USER"
 ```
 
@@ -131,15 +138,18 @@ Stopping or restarting a worker stops its jobs, and the controller shows them as
 
 ## Backups
 
-The database holds everything but the settings.
-This copies it to `/var/lib/swactory/backups`, while the controller runs:
+`/var/opt/swactory/db` holds everything but the settings.
+Before an upgrade changes the database's structure, it copies the database to `backups/pre-migrate-<time>-<commit>.sqlite3` there, and keeps the five newest copies.
+
+To keep a copy on another machine, stop the controller while you copy that directory and the settings:
 
 ```sh
-sudo swactory/deploy/manage backup
+sudo systemctl stop swactory
+sudo tar -czf swactory-backup.tar.gz /etc/opt/swactory /var/opt/swactory/db
+sudo systemctl start swactory
 ```
 
-Keep a copy of that file and of `/etc/swactory/controller.env` on another machine.
-Both are secret, so keep them where only you can read them.
+The copy is secret, as it has the secret key and any GitHub token in it.
 A worker needs no backup, as its own database holds only what it hasn't sent yet.
 
 ## Upgrades
@@ -147,44 +157,55 @@ A worker needs no backup, as its own database holds only what it hasn't sent yet
 Upgrade the controller first:
 
 ```sh
-git -C swactory pull
-sudo swactory/deploy/install-controller
+sudo swactory-upgrade
 ```
 
-If the new version changes the database's structure, it first copies the database to a `pre-migrate-` file in `/var/lib/swactory/backups`.
-It keeps the five newest of those.
+This pulls `main` as the checkout's owner, and then runs the new `install/install.py`.
+It refuses if the checkout has changes or is on another branch.
+It passes any other options, such as `--build`, to `install.py`.
+If nothing has changed, it leaves the controller running.
+
+You can also start an upgrade by touching `/var/opt/swactory/upgrade/request`.
+Its result is in `status.json` in that directory, and its output in `upgrade.log`.
 
 Upgrade each worker next, once it has no jobs, as this restarts it:
 
 ```sh
 git -C ~/swactory pull
-~/swactory/deploy/install-worker
+~/swactory/install/install_worker.py
 uv tool upgrade repoutils
 ```
 
-### Going back
+### Rolling back
 
-The installer says which image was running before, and keeps the three newest.
-To go back to one, name it:
-
-```sh
-sudo swactory/deploy/install-controller --image ghcr.io/skissane/swactory:sha-<commit>
-```
-
-If the upgrade changed the database, stop the controller and restore the copy before you run that command.
+If the upgrade changed the database, first stop the controller and restore the copy.
 This loses whatever happened since the upgrade:
 
 ```sh
 sudo systemctl stop swactory
-sudo rm -f /var/lib/swactory/db.sqlite3-wal /var/lib/swactory/db.sqlite3-shm
-sudo cp /var/lib/swactory/backups/pre-migrate-<time>.sqlite3 /var/lib/swactory/db.sqlite3
+sudo sh -c 'cd /var/opt/swactory/db && rm -f swactory.sqlite3-wal swactory.sqlite3-shm && cp backups/pre-migrate-<time>-<commit>.sqlite3 swactory.sqlite3'
 ```
+
+Then run the earlier image, which `sudo docker image ls ghcr.io/skissane/swactory` lists:
+
+```sh
+sudo ./install/install.py --image=ghcr.io/skissane/swactory:sha-<commit>
+```
+
+The installer keeps the three newest images, and pulls an older one if you name it.
+The commit in a backup's name is the one that was being upgraded to.
+
+## Uninstalling
+
+`sudo ./install/install.py --uninstall` removes the controller but keeps its settings and database.
+`--purge` deletes those too.
+`./install/install_worker.py --uninstall` does the same for a worker, and its `--purge` deletes the worker's settings.
 
 ## When something goes wrong
 
 - `journalctl CONTAINER_NAME=swactory-web-1` has the controller's log, and `journalctl --user -u swactory-worker` has a worker's.
 - `journalctl CONTAINER_NAME=swactory-migrate-1` has the log of the last upgrade of the database.
-- **Bad Request (400)** means that `DJANGO_ALLOWED_HOSTS` lacks the name in the browser's address bar.
+- **Bad Request (400)** means that `--public-hosts` lacks the name in the browser's address bar.
 - **CSRF verification failed** usually means that the proxy doesn't set `X-Forwarded-Proto`.
 - **A job that stays queued** needs a connected worker, and its repository in a portfolio.
 - **A lost job** means that its worker stopped reporting.

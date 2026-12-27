@@ -11,12 +11,6 @@ def test_the_system_checks_pass() -> None:
     call_command("check", "--fail-level", "WARNING")
 
 
-def test_the_health_endpoint(client: Client) -> None:
-    response = client.get("/api/health")
-    assert response.status_code == 200
-    assert response.json() == {"status": "ok"}
-
-
 @pytest.mark.django_db
 def test_the_migrations_match_the_models() -> None:
     call_command("makemigrations", "--check", "--dry-run")

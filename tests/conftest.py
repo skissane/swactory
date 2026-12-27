@@ -1,11 +1,11 @@
-from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import connection
-from django.test import override_settings
+from pytest_django.fixtures import Settings
 
 
 def pytest_configure() -> None:
@@ -13,15 +13,15 @@ def pytest_configure() -> None:
     settings.SECRET_KEY = "a key only for the tests"
     settings.DEBUG = False
     settings.ALLOWED_HOSTS = ["testserver"]
-    settings.GITHUB_TOKEN = ""
-    settings.GITHUB_TOKEN_FILE = ""
+    settings.SWACTORY_GITHUB_TOKEN = ""
+    settings.SWACTORY_GITHUB_TOKEN_FILE = None
+    settings.SWACTORY_IMAGE = settings.SWACTORY_COMMIT_ID = ""
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _static_root(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    """A static files directory, which whitenoise warns is missing until `manage.py collectstatic` makes it."""
-    with override_settings(STATIC_ROOT=tmp_path_factory.mktemp("static")):
-        yield
+@pytest.fixture(autouse=True)
+def _data_dir(settings: Settings, tmp_path: Path) -> None:
+    """Keep anything a test writes to the data directory out of the source tree."""
+    settings.SWACTORY_DATA_DIR = tmp_path
 
 
 @pytest.fixture(scope="session")

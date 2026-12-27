@@ -151,9 +151,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as directory:
         os.environ.update(
             DJANGO_SETTINGS_MODULE="swactory.settings",
-            DJANGO_SECRET_KEY="only for the screenshots",
-            DJANGO_DEBUG="true",
-            DJANGO_DATABASE=f"{directory}/db.sqlite3",
+            SWACTORY_DATA_DIR=directory,
             SWACTORY_GITHUB_TOKEN="ghp_only-for-the-screenshots",
         )
         django.setup()

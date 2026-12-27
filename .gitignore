@@ -8,6 +8,7 @@ __pycache__/
 coverage.xml
 patch-coverage.md
 db.sqlite3*
+swactory.sqlite3*
 secret_key
 .worker/
 staticfiles/

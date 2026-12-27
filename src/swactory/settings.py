@@ -1,42 +1,125 @@
-"""Django's settings.
+"""Django settings for swactory.
 
-The secret key, DEBUG and the allowed hosts come from the environment, so that
-no secret is committed:
-
-- DJANGO_SECRET_KEY is the secret key. Django refuses to sign anything with an
-  empty key, so a server needs it set, except that with DEBUG on it's made
-  once and kept in `secret_key` in the current directory.
-- DJANGO_DEBUG set to `true`, in any case, turns DEBUG on.
-- DJANGO_ALLOWED_HOSTS is a comma-separated list of the host names to serve.
-- DJANGO_HTTPS set to `true`, in any case, makes browsers send cookies only over
-  HTTPS, for a server that's behind an HTTPS proxy.
-- SWACTORY_GITHUB_TOKEN is the token that the controller calls the GitHub API
-  with, and SWACTORY_GITHUB_TOKEN_FILE is a file to read it from instead.
-  Without one, it doesn't check that repositories exist.
+Everything that varies per install comes from ``SWACTORY_*`` environment
+variables; in a deployment, ``install.py`` writes them to
+``/etc/opt/swactory/swactory.env`` and Compose passes them to the containers.
 """
 
 import os
+import re
+import secrets
 from pathlib import Path
 
 import django_stubs_ext
+from django.core.exceptions import ImproperlyConfigured
 
 from swactory.protocol import MAX_REQUEST_BYTES
-from swactory.secret_key import read_or_create
 
 # Lets the classes that django-stubs makes generic, such as QuerySet, take type arguments at run time.
 django_stubs_ext.monkeypatch()
 
-DEBUG = os.environ.get("DJANGO_DEBUG", "").lower() == "true"
-SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "") or (read_or_create(Path("secret_key")) if DEBUG else "")
-ALLOWED_HOSTS = [host.strip() for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if host.strip()]
+# The repository root (src/swactory/settings.py is three levels down).
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
-# gunicorn turns a proxy's X-Forwarded-Proto into the request's scheme, so Django needs no setting for that.
-SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = os.environ.get("DJANGO_HTTPS", "").lower() == "true"
 
-GITHUB_TOKEN_FILE = os.environ.get("SWACTORY_GITHUB_TOKEN_FILE", "")
-GITHUB_TOKEN = (
-    Path(GITHUB_TOKEN_FILE).read_text(encoding="utf-8")
-    if GITHUB_TOKEN_FILE
+def _env_path(name: str) -> Path | None:
+    value = os.environ.get(name)
+    return Path(value) if value else None
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    normalized = value.strip().lower()
+    if normalized in ("1", "true"):
+        return True
+    if normalized in ("0", "false"):
+        return False
+    raise ImproperlyConfigured(f"{name} must be 1/true or 0/false, not {value!r}.")
+
+
+def _env_list(name: str) -> list[str]:
+    items = (item.strip() for item in os.environ.get(name, "").split(","))
+    return [item for item in items if item]
+
+
+# The directory for the database and the secret key: /data in the containers
+# (the Dockerfile sets it), else the repository root, for local development.
+SWACTORY_DATA_DIR = _env_path("SWACTORY_DATA_DIR") or BASE_DIR
+
+
+def _write_new_file_private(path: Path, text: str) -> None:
+    """Create and write a text file readable only by its owner and group."""
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o640)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _secret_key(path: Path) -> str:
+    """The key stored at ``path``, created there first if it's missing or empty."""
+    try:
+        stored = path.read_text(encoding="utf-8").strip() if path.exists() else ""
+    except OSError as e:
+        raise ImproperlyConfigured(f"Could not read secret key file {path}: {e}.") from e
+    if stored:
+        return stored
+    key = secrets.token_hex(50)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise ImproperlyConfigured(f"Could not write secret key file {path}: {e}.") from e
+    try:
+        _write_new_file_private(path, key + "\n")
+    except FileExistsError:
+        # Another container created it first: use theirs.
+        return path.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        raise ImproperlyConfigured(f"Could not write secret key file {path}: {e}.") from e
+    return key
+
+
+SECRET_KEY = _secret_key(_env_path("SWACTORY_SECRET_KEY_FILE") or SWACTORY_DATA_DIR / "secret_key")
+
+# On for local development; the Docker image turns it off.
+DEBUG = _env_bool("SWACTORY_DEBUG", True)
+
+# Hostnames such as swactory.example.com at which an HTTPS reverse proxy (such
+# as Cloudflare Tunnel) also serves the UI. Bare names: no scheme, port or path.
+_HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
+
+
+def _env_hostnames(name: str) -> list[str]:
+    hosts = _env_list(name)
+    for host in hosts:
+        if not _HOSTNAME.fullmatch(host):
+            raise ImproperlyConfigured(f"{name} must be hostnames such as swactory.example.com, not {host!r}.")
+    return [host.lower() for host in hosts]
+
+
+SWACTORY_PUBLIC_HOSTS = _env_hostnames("SWACTORY_PUBLIC_HOSTS")
+
+
+# The UI is published on the host's loopback address only, so it's reached
+# there (directly or through an SSH tunnel) or through the proxy.
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]", *SWACTORY_PUBLIC_HOSTS]
+# The proxy terminates HTTPS, so a login form posted through it has an https
+# origin, which doesn't match the plain-HTTP request Django sees unless the
+# proxy's X-Forwarded-Proto header says it came over HTTPS. Only the proxy (or
+# something else on the host) can reach the published port to send it.
+CSRF_TRUSTED_ORIGINS = [f"https://{host}" for host in SWACTORY_PUBLIC_HOSTS]
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if SWACTORY_PUBLIC_HOSTS else None
+
+# The container image this stack runs and the commit it was built from.
+SWACTORY_IMAGE = os.environ.get("SWACTORY_IMAGE", "").strip()
+SWACTORY_COMMIT_ID = os.environ.get("SWACTORY_COMMIT_ID", "").strip()
+
+# The token that the controller calls the GitHub API with, or a file to read it
+# from instead. Without one, it doesn't check that repositories exist.
+SWACTORY_GITHUB_TOKEN_FILE = _env_path("SWACTORY_GITHUB_TOKEN_FILE")
+SWACTORY_GITHUB_TOKEN = (
+    SWACTORY_GITHUB_TOKEN_FILE.read_text(encoding="utf-8")
+    if SWACTORY_GITHUB_TOKEN_FILE
     else os.environ.get("SWACTORY_GITHUB_TOKEN", "")
 ).strip()
 
@@ -93,11 +176,10 @@ TEMPLATES = [
     },
 ]
 
-# DJANGO_DATABASE is the SQLite database's path (default: db.sqlite3 in the current directory).
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
-        "NAME": Path(os.environ.get("DJANGO_DATABASE", "db.sqlite3")),
+        "NAME": _env_path("SWACTORY_DB_PATH") or SWACTORY_DATA_DIR / "swactory.sqlite3",
         # Several workers and browsers write at once. IMMEDIATE takes the write
         # lock when a transaction starts, so one that reads and then writes
         # waits for the other writer, up to the timeout, rather than failing
@@ -117,16 +199,34 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-LANGUAGE_CODE = "en-us"
-TIME_ZONE = "UTC"
+LANGUAGE_CODE = "en-au"
+# Times are stored in UTC; this is only how they're shown. install.py sets it
+# from the host's time zone.
+TIME_ZONE = os.environ.get("SWACTORY_TIME_ZONE", "").strip() or "UTC"
 USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
-# Where `manage.py collectstatic` puts the static files that whitenoise serves
-# (DJANGO_STATIC_ROOT, default: staticfiles in the current directory).
-STATIC_ROOT = Path(os.environ.get("DJANGO_STATIC_ROOT", "staticfiles"))
-STORAGES = {
-    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
-    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedStaticFilesStorage"},
+# Gunicorn doesn't serve static files, so WhiteNoise does. The Docker image
+# sets SWACTORY_STATIC_ROOT and runs collectstatic into it at build time;
+# elsewhere WhiteNoise serves from the apps' static directories while DEBUG is on.
+STATIC_ROOT = os.environ.get("SWACTORY_STATIC_ROOT")
+
+
+# Send Django's and the app's logs to stderr, where Docker (and so journald)
+# collects them. Docker's journald driver timestamps every line, so the
+# containers turn the timestamp off.
+_log_format = "{levelname} {name}: {message}"
+if _env_bool("SWACTORY_LOG_TIMESTAMPS", True):
+    _log_format = "{asctime} " + _log_format
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"stderr": {"format": _log_format, "style": "{"}},
+    "handlers": {"stderr": {"class": "logging.StreamHandler", "formatter": "stderr"}},
+    "loggers": {
+        "django": {"handlers": ["stderr"], "level": "INFO"},
+        "swactory": {"handlers": ["stderr"], "level": "INFO"},
+    },
 }

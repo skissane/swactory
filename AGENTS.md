@@ -28,12 +28,21 @@ A software factory: a web controller and workers that run coding agents on GitHu
 - `manage.py` runs Django's management commands, as does the `swactory` command, which also runs the worker.
 - `tests/` holds the tests, which `just test` runs.
 - `scripts/screenshots.py` takes the screenshots of each page that CI posts to a pull request, so add new pages to it.
-- `deploy/` holds the scripts that install the controller and a worker, with their Compose file and systemd units.
+- `install/` holds the scripts that install and upgrade the controller, and install a worker.
+  They run on the host's own Python, with only the standard library, so keep them working on Python 3.12.
   `docs/deployment.md` describes them.
+- `compose/` holds the Compose file that `install.py` installs, and an example of the settings that it writes.
 - `Dockerfile` builds the controller's image, which CI tests and, on `main`, publishes.
   Workers don't use it.
 - `justfile` holds the recipes that CI runs, which `just --list` lists.
 - `.github/workflows/` holds the GitHub Actions workflows.
+
+## Following netrecon
+
+Swactory follows [netrecon](https://github.com/skissane/netrecon) in how it's installed, configured and run.
+Before you add something like that, see how netrecon does it.
+Do it differently only where swactory's requirements or architecture need it, and say why in the pull request.
+Workers have no equivalent in netrecon, and don't run in Docker.
 
 ## Commands
 
@@ -46,7 +55,7 @@ The code is type-checked with mypy in strict mode, with the django-stubs plugin,
 `just check` doesn't run pyright, as pyright doesn't understand Django's model and manager types.
 A warning in a test fails it.
 
-The settings read the secret key, `DEBUG` and the allowed hosts from the environment variables that `settings.py` describes, so never commit a secret.
+The settings come from the `SWACTORY_*` environment variables that `settings.py` reads, so never commit a secret.
 The tests set their own values in `tests/conftest.py`.
 
 Most of the checks come from [repoutils](https://github.com/sjktools/repoutils), whose settings are in `[tool.repoutils]` in `pyproject.toml`.
