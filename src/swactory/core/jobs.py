@@ -7,19 +7,17 @@ between the read and the write.
 
 import re
 import secrets
-from collections.abc import Collection, Mapping
-from datetime import timedelta
-from typing import Any
+from collections.abc import Collection, Iterable, Mapping
+from datetime import datetime
+from typing import Any, NamedTuple
 
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from swactory.core.models import Job, Worker
-
-# How long a worker has to report on a job before the job counts as lost.
-LEASE_DURATION = timedelta(minutes=2)
+from swactory.core.models import Job, LogLine, Worker
+from swactory.protocol import LEASE_DURATION
 
 _Status = Job.Status
 # The statuses that a job can go to from each status. A status that isn't here is final.
@@ -27,7 +25,10 @@ TRANSITIONS: Mapping[str, frozenset[Job.Status]] = {
     _Status.QUEUED: frozenset({_Status.RUNNING, _Status.CANCELLED}),
     _Status.RUNNING: frozenset({_Status.SUCCEEDED, _Status.FAILED, _Status.CANCELLING, _Status.LOST}),
     _Status.CANCELLING: frozenset({_Status.CANCELLED, _Status.SUCCEEDED, _Status.FAILED, _Status.LOST}),
+    # Only when its worker comes back with the same lease.
+    _Status.LOST: frozenset({_Status.RUNNING, _Status.CANCELLING}),
 }
+_ACTIVE = (_Status.RUNNING, _Status.CANCELLING)
 
 _TARGET = re.compile(
     r"https://(?:www\.)?github\.com/([a-z0-9][a-z0-9-]*/[a-z0-9._-]+)/(issues|pull)/([1-9][0-9]*)/?",
@@ -37,6 +38,25 @@ _TARGET = re.compile(
 
 class TransitionError(Exception):
     """A change of status that isn't allowed."""
+
+
+class LeaseError(Exception):
+    """A lease that doesn't hold the job."""
+
+
+class Line(NamedTuple):
+    """A log line from a worker."""
+
+    sequence: int
+    time: datetime
+    text: str
+
+
+class Ending(NamedTuple):
+    """How a job's command ended."""
+
+    exit_code: int
+    result: str
 
 
 def _parse_target(command: str, url: str) -> tuple[str, str]:
@@ -89,10 +109,18 @@ def _change(job: Job, status: Job.Status, **fields: Any) -> Job:
     return job
 
 
-def claim(worker: Worker, repositories: Collection[str]) -> Job | None:
-    """Give worker the oldest queued job for one of repositories, if there is one and the worker is enabled."""
+def claim(worker: Worker, repositories: Collection[str], lease: str) -> Job | None:
+    """Give worker the oldest queued job for one of repositories, if there is one and the worker is enabled.
+
+    The worker makes up lease, a new secret for each claim. If it never gets
+    the answer, it claims again with the same lease, and gets the same job.
+    """
     names = [name.lower() for name in repositories]
     with transaction.atomic():
+        if (earlier := Job.objects.filter(worker=worker, lease=lease).first()) is not None:
+            if earlier.status not in _ACTIVE:
+                raise LeaseError(f"This lease was for job {earlier.pk}, which is {earlier.status}.")
+            return earlier
         if not Worker.objects.filter(pk=worker.pk, enabled=True).exists():
             return None
         job = Job.objects.filter(status=_Status.QUEUED, repository__in=names).order_by("pk").first()
@@ -103,39 +131,73 @@ def claim(worker: Worker, repositories: Collection[str]) -> Job | None:
             job,
             _Status.RUNNING,
             worker=worker,
-            lease=secrets.token_urlsafe(32),
+            lease=lease,
             lease_expires_at=now + LEASE_DURATION,
             started_at=now,
         )
 
 
 def cancel(job_id: int) -> Job:
-    """Cancel a queued job at once, or ask a running job's worker to stop it."""
-    with transaction.atomic():
-        job = Job.objects.get(pk=job_id)
-        if job.status == _Status.QUEUED:
-            return _change(job, _Status.CANCELLED, finished_at=timezone.now())
-        return _change(job, _Status.CANCELLING)
+    """Cancel a queued job at once, or ask a running job's worker to stop it.
 
-
-def finish(job_id: int, *, exit_code: int, result: str) -> Job:
-    """Record how a job's command ended.
-
-    A command that succeeded before the request to cancel it took effect did
-    its work, so its job counts as succeeded.
+    A lost job stays lost, but its worker is asked to stop it if it comes back.
     """
     with transaction.atomic():
         job = Job.objects.get(pk=job_id)
-        if exit_code == 0:
-            status = _Status.SUCCEEDED
-        elif job.status == _Status.CANCELLING:
-            status = _Status.CANCELLED
-        else:
-            status = _Status.FAILED
-        return _change(job, status, exit_code=exit_code, result=result, finished_at=timezone.now())
+        now = timezone.now()
+        if job.status == _Status.QUEUED:
+            return _change(job, _Status.CANCELLED, finished_at=now)
+        if job.status == _Status.LOST:
+            job.cancel_requested_at = now
+            job.save(update_fields=["cancel_requested_at"])
+            return job
+        return _change(job, _Status.CANCELLING, cancel_requested_at=now)
 
 
-def mark_lost(job_id: int) -> Job:
-    """Give up on a job whose worker went quiet. It isn't retried, as it may have pushed a branch already."""
+def update(job_id: int, worker: Worker, lease: str, lines: Iterable[Line], ending: Ending | None = None) -> Job:
+    """Store what worker says about a job, renew its lease, and finish it if its command ended.
+
+    Sending the same thing again changes nothing, so a worker can repeat an
+    update whose answer it didn't get. An update for a lost job brings it back,
+    as nothing else has run it since.
+    """
     with transaction.atomic():
-        return _change(Job.objects.get(pk=job_id), _Status.LOST, finished_at=timezone.now())
+        job = Job.objects.filter(pk=job_id, worker=worker).first()
+        if job is None or not secrets.compare_digest(job.lease.encode(), lease.encode()):
+            raise LeaseError(f"This lease doesn't hold job {job_id}.")
+        if job.status == _Status.LOST:
+            back = _Status.RUNNING if job.cancel_requested_at is None else _Status.CANCELLING
+            _change(job, back, finished_at=None)
+        if job.status not in _ACTIVE:
+            return job
+        LogLine.objects.bulk_create((LogLine(job=job, **line._asdict()) for line in lines), ignore_conflicts=True)
+        now = timezone.now()
+        if ending is not None:
+            return _change(job, _final_status(job, ending.exit_code), **ending._asdict(), finished_at=now)
+        job.lease_expires_at = now + LEASE_DURATION
+        job.save(update_fields=["lease_expires_at"])
+        return job
+
+
+def _final_status(job: Job, exit_code: int) -> Job.Status:
+    if exit_code == 0:
+        # Even if someone asked to cancel it, as it did its work first.
+        return _Status.SUCCEEDED
+    return _Status.CANCELLED if job.status == _Status.CANCELLING else _Status.FAILED
+
+
+def expire_leases() -> int:
+    """Mark as lost each job whose worker went quiet, and return how many.
+
+    None is retried, as its command may have pushed a branch already.
+    """
+    now = timezone.now()
+    expired = Job.objects.filter(status__in=_ACTIVE, lease_expires_at__lt=now)
+    # Most calls find nothing, so look before taking the write lock.
+    if not expired.exists():
+        return 0
+    with transaction.atomic():
+        lost = list(expired)
+        for job in lost:
+            _change(job, _Status.LOST, finished_at=now)
+    return len(lost)

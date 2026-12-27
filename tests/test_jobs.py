@@ -1,4 +1,6 @@
+import secrets
 import threading
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -10,10 +12,12 @@ from django.utils import timezone
 
 from swactory.core import jobs
 from swactory.core.models import Job, LogLine, Worker
+from swactory.protocol import LEASE_DURATION
 
 ISSUE = "https://github.com/owner/repo/issues/7"
 PULL = "https://github.com/owner/repo/pull/9"
 REPOSITORIES = ["owner/repo"]
+LEASE = "a lease"
 
 
 def submit(**fields: Any) -> Job:
@@ -25,6 +29,16 @@ def worker(db: None) -> Worker:
     return Worker.objects.create(name="box")
 
 
+def finish(job: Job, exit_code: int, lines: list[jobs.Line] | None = None) -> Job:
+    assert job.worker is not None
+    return jobs.update(job.pk, job.worker, job.lease, lines or [], jobs.Ending(exit_code, "A plan"))
+
+
+def expire(job: Job) -> None:
+    Job.objects.filter(pk=job.pk).update(lease_expires_at=timezone.now() - timedelta(seconds=1))
+    assert jobs.expire_leases() == 1
+
+
 def job_in(status: str, worker: Worker) -> Job:
     """A job that got to status by the changes that are allowed."""
     job = submit()
@@ -32,14 +46,15 @@ def job_in(status: str, worker: Worker) -> Job:
         return job
     if status == "cancelled":
         return jobs.cancel(job.pk)
-    jobs.claim(worker, REPOSITORIES)
+    claimed = jobs.claim(worker, REPOSITORIES, LEASE)
+    assert claimed == job
     match status:
         case "cancelling":
             return jobs.cancel(job.pk)
         case "succeeded" | "failed":
-            return jobs.finish(job.pk, exit_code=int(status == "failed"), result="")
+            return finish(claimed, int(status == "failed"))
         case "lost":
-            return jobs.mark_lost(job.pk)
+            expire(job)
     job.refresh_from_db()
     return job
 
@@ -92,23 +107,34 @@ def test_submit_refuses(fields: dict[str, Any], field: str) -> None:
 def test_claim_takes_the_oldest_job_for_the_repositories(worker: Worker) -> None:
     submit(url="https://github.com/owner/other/issues/1")
     first, second = submit(), submit()
-    claimed = jobs.claim(worker, ["Owner/Repo"])
+    claimed = jobs.claim(worker, ["Owner/Repo"], "first")
     assert claimed == first
     claimed.refresh_from_db()
     assert (claimed.status, claimed.worker) == ("running", worker)
     assert claimed.started_at is not None
-    assert claimed.lease_expires_at == claimed.started_at + jobs.LEASE_DURATION
-    other = jobs.claim(worker, REPOSITORIES)
-    assert other == second
-    assert other.lease != claimed.lease
-    assert jobs.claim(worker, REPOSITORIES) is None
+    assert claimed.lease_expires_at == claimed.started_at + LEASE_DURATION
+    assert jobs.claim(worker, REPOSITORIES, "second") == second
+    assert jobs.claim(worker, REPOSITORIES, "third") is None
+
+
+def test_claiming_again_with_the_same_lease(worker: Worker) -> None:
+    first, _second = submit(), submit()
+    assert jobs.claim(worker, REPOSITORIES, LEASE) == first
+    assert jobs.claim(worker, REPOSITORIES, LEASE) == first
+    jobs.cancel(first.pk)
+    # Even a job that's to be cancelled, as the worker has to say that it isn't running.
+    assert jobs.claim(worker, REPOSITORIES, LEASE) == first
+    first.refresh_from_db()
+    finish(first, 1)
+    with pytest.raises(jobs.LeaseError, match="cancelled"):
+        jobs.claim(worker, REPOSITORIES, LEASE)
 
 
 def test_a_disabled_worker_gets_no_job(worker: Worker) -> None:
     submit()
     Worker.objects.update(enabled=False)
     # The caller's worker, read earlier, still says that it's enabled.
-    assert jobs.claim(worker, REPOSITORIES) is None
+    assert jobs.claim(worker, REPOSITORIES, LEASE) is None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -121,7 +147,7 @@ def test_competing_claims_never_get_the_same_job() -> None:
     def run(worker: Worker) -> None:
         try:
             start.wait()
-            while job := jobs.claim(worker, REPOSITORIES):
+            while job := jobs.claim(worker, REPOSITORIES, secrets.token_hex()):
                 claimed.append(job.pk)
         finally:
             connection.close()
@@ -146,44 +172,89 @@ def test_competing_claims_never_get_the_same_job() -> None:
     ],
 )
 def test_finish(worker: Worker, before: str, exit_code: int, after: str) -> None:
-    job = jobs.finish(job_in(before, worker).pk, exit_code=exit_code, result="A plan")
+    job = finish(job_in(before, worker), exit_code)
     job.refresh_from_db()
     assert (job.status, job.exit_code, job.result) == (after, exit_code, "A plan")
     assert job.finished_at is not None
 
 
-def test_cancel_and_mark_lost(worker: Worker) -> None:
-    assert job_in("cancelled", worker).finished_at is not None
+def test_cancel(worker: Worker) -> None:
+    cancelled = job_in("cancelled", worker)
+    assert (cancelled.status, cancelled.finished_at is None) == ("cancelled", False)
     cancelling = job_in("cancelling", worker)
     assert (cancelling.status, cancelling.finished_at) == ("cancelling", None)
-    lost = jobs.mark_lost(cancelling.pk)
-    assert lost.status == "lost"
-    assert lost.finished_at is not None
+    assert cancelling.cancel_requested_at is not None
 
 
-FINAL = ["succeeded", "failed", "cancelled", "lost"]
-
-
-@pytest.mark.parametrize(
-    ("status", "action"),
-    [
-        *((status, "cancel") for status in ["cancelling", *FINAL]),
-        *((status, "finish") for status in ["queued", *FINAL]),
-        *((status, "mark_lost") for status in ["queued", *FINAL]),
-    ],
-)
-def test_changes_that_are_not_allowed(worker: Worker, status: str, action: str) -> None:
+@pytest.mark.parametrize("status", ["cancelling", "succeeded", "failed", "cancelled"])
+def test_cancel_refuses(worker: Worker, status: str) -> None:
     job = job_in(status, worker)
     before = Job.objects.filter(pk=job.pk).values().get()
     with pytest.raises(jobs.TransitionError, match=f"is {status}"):
-        match action:
-            case "cancel":
-                jobs.cancel(job.pk)
-            case "finish":
-                jobs.finish(job.pk, exit_code=0, result="late")
-            case _:
-                jobs.mark_lost(job.pk)
+        jobs.cancel(job.pk)
     assert Job.objects.filter(pk=job.pk).values().get() == before
+
+
+def test_an_update_renews_the_lease(worker: Worker) -> None:
+    job = job_in("running", worker)
+    Job.objects.update(lease_expires_at=timezone.now() - timedelta(seconds=1))
+    before = timezone.now()
+    assert jobs.update(job.pk, worker, LEASE, []).status == "running"
+    job.refresh_from_db()
+    assert job.lease_expires_at is not None
+    assert job.lease_expires_at >= before + LEASE_DURATION
+    assert jobs.expire_leases() == 0
+
+
+def test_repeated_updates_change_nothing(worker: Worker) -> None:
+    job = job_in("running", worker)
+    lines = [jobs.Line(n, timezone.now(), f"line {n}") for n in range(3)]
+    jobs.update(job.pk, worker, LEASE, lines[:2])
+    jobs.update(job.pk, worker, LEASE, lines)
+    finish(job, 0, lines)
+    before = Job.objects.values().get()
+    assert finish(job, 1, [jobs.Line(3, timezone.now(), "late")]).status == "succeeded"
+    assert Job.objects.values().get() == before
+    assert [line.text for line in job.log_lines.all()] == ["line 0", "line 1", "line 2"]
+
+
+def test_an_update_needs_the_lease_and_its_worker(worker: Worker) -> None:
+    job = job_in("running", worker)
+    other = Worker.objects.create(name="other")
+    for job_id, sender, lease in [(job.pk, worker, "wrong é"), (job.pk, other, LEASE), (job.pk + 1, worker, LEASE)]:
+        with pytest.raises(jobs.LeaseError):
+            jobs.update(job_id, sender, lease, [jobs.Line(0, timezone.now(), "forged")])
+    assert not LogLine.objects.exists()
+
+
+@pytest.mark.parametrize("before", ["running", "cancelling"])
+def test_a_lost_job_comes_back_with_its_worker(worker: Worker, before: str) -> None:
+    job = job_in(before, worker)
+    expire(job)
+    job.refresh_from_db()
+    assert job.status == "lost"
+    assert job.finished_at is not None
+    # It isn't queued again.
+    assert jobs.claim(worker, REPOSITORIES, "another lease") is None
+    back = jobs.update(job.pk, worker, LEASE, [])
+    assert (back.status, back.finished_at) == (before, None)
+
+
+def test_cancelling_a_lost_job_stops_it_if_it_comes_back(worker: Worker) -> None:
+    job = jobs.cancel(job_in("lost", worker).pk)
+    assert job.status == "lost"
+    assert jobs.update(job.pk, worker, LEASE, []).status == "cancelling"
+
+
+def test_a_lost_job_can_finish(worker: Worker) -> None:
+    assert finish(job_in("lost", worker), 0).status == "succeeded"
+    # It remembers that someone asked to cancel it.
+    cancelling = job_in("queued", worker)
+    jobs.claim(worker, REPOSITORIES, "another lease")
+    jobs.cancel(cancelling.pk)
+    expire(cancelling)
+    cancelling.refresh_from_db()
+    assert finish(cancelling, -2).status == "cancelled"
 
 
 @pytest.mark.django_db
