@@ -1,5 +1,9 @@
 set minimum-version := '1.58.0'
 
+# The development server's port, which is SW in ASCII, and avoids the clashes of Django's 8000.
+# `just port=9000 run` changes it, and so does SWACTORY_PORT, for `run-worker` too.
+port := env('SWACTORY_PORT', '8387')
+
 # Runs repoutils from the repoutils dependency group alone, without the project
 # or its dev group, which the standard recipes that run repoutils don't need.
 repoutils := "uv run --project " + quote(justfile_directory()) + " --only-group repoutils repoutils"
@@ -27,7 +31,7 @@ sync:
 run *args:
     DJANGO_DEBUG=true uv run python manage.py migrate --noinput
     DJANGO_DEBUG=true uv run python manage.py ensure_superuser
-    DJANGO_DEBUG=true SWACTORY_GITHUB_TOKEN="${SWACTORY_GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}" uv run python manage.py runserver {{ args }}
+    DJANGO_DEBUG=true SWACTORY_GITHUB_TOKEN="${SWACTORY_GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}" uv run python manage.py runserver {{ quote(port) }} {{ args }}
 
 # Run a worker for the development server, which `just run` starts (add --on-host to run agents on this machine, not in microVMs)
 [positional-arguments]
@@ -36,7 +40,7 @@ run-worker *args='--isolate':
     set -euo pipefail
     SWACTORY_WORKER_TOKEN="$(DJANGO_DEBUG=true uv run python manage.py worker_token development --verbosity 0)"
     export SWACTORY_WORKER_TOKEN
-    exec uv run swactory worker --controller http://127.0.0.1:8000 --directory .worker "${@:---isolate}"
+    exec uv run swactory worker --controller http://127.0.0.1:{{ quote(port) }} --directory .worker "${@:---isolate}"
 
 # Run the test suite
 test:

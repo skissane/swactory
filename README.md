@@ -14,7 +14,7 @@ The project uses [uv](https://docs.astral.sh/uv/) and [just](https://just.system
 
 `just check` and `just fix` need `gh`, logged in, with the [gh-actions-lock](https://github.com/github/gh-actions-lock) extension.
 
-Start the development server and open <http://127.0.0.1:8000/>:
+Start the development server and open <http://127.0.0.1:8387/>:
 
 ```sh
 just run
@@ -28,6 +28,7 @@ just run-worker
 ```
 
 Its agents run in microVMs, or on this machine, with its credentials, if you add `--on-host`.
+To use another port, set `SWACTORY_PORT` for both.
 Both keep their files in the current directory, where Git ignores them.
 If `gh` is logged in, the server uses its token to check that repositories exist.
 
@@ -61,7 +62,7 @@ Running the command again replaces it, and `--revoke` takes it away.
 To run a worker without `just`, put the token in a file that only you can read:
 
 ```sh
-uv run swactory worker --controller http://127.0.0.1:8000 --token-file worker-token --isolate
+uv run swactory worker --controller http://127.0.0.1:8387 --token-file worker-token --isolate
 ```
 
 It needs `repoutils` on its `PATH`, or a command for it in `--repoutils`.
