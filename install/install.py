@@ -343,7 +343,8 @@ class System:
             with urllib.request.urlopen(url, timeout=10) as response:
                 return response.status, response.read().decode(errors="replace")
         except urllib.error.HTTPError as error:
-            return error.code, error.read().decode(errors="replace")
+            with error:
+                return error.code, error.read().decode(errors="replace")
         except OSError as error:
             return 0, str(getattr(error, "reason", error))
 
