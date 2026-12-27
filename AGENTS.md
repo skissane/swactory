@@ -9,7 +9,7 @@ This file and `README.md` are written one sentence per line, which `just sentenc
 
 ## What this is
 
-Replace this sentence with a one-line description of the project.
+A software factory: a web controller and workers that run coding agents on GitHub issues and pull requests.
 
 ## Layout
 
