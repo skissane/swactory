@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 from django.conf import settings
+from django.contrib.auth.models import User
+from django.db import connection
 from django.test import override_settings
 
 
@@ -18,3 +20,14 @@ def _static_root(tmp_path: Path) -> Iterator[None]:
     """A static files directory, which whitenoise warns is missing until `manage.py collectstatic` makes it."""
     with override_settings(STATIC_ROOT=tmp_path):
         yield
+
+
+@pytest.fixture(scope="session")
+def django_db_modify_db_settings(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Use a database file, as an in-memory one, the default, has neither WAL mode nor waits for locks."""
+    connection.settings_dict["TEST"]["NAME"] = str(tmp_path_factory.mktemp("database") / "test.sqlite3")
+
+
+@pytest.fixture
+def user(db: None) -> User:
+    return User.objects.create_user("simon", password="a password only for the tests")

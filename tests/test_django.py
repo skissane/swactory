@@ -1,5 +1,7 @@
 import importlib
 
+import pytest
+from django.contrib.auth.models import User
 from django.core.handlers.wsgi import WSGIHandler
 from django.core.management import call_command
 from django.test import Client
@@ -15,7 +17,13 @@ def test_the_health_endpoint(client: Client) -> None:
     assert response.json() == {"status": "ok"}
 
 
-def test_the_home_page(client: Client) -> None:
+@pytest.mark.django_db
+def test_the_migrations_match_the_models() -> None:
+    call_command("makemigrations", "--check", "--dry-run")
+
+
+def test_the_home_page(client: Client, user: User) -> None:
+    client.force_login(user)
     response = client.get("/")
     assert response.status_code == 200
     assert "<h1>swactory</h1>" in response.content.decode()

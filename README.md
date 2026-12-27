@@ -14,11 +14,16 @@ The project uses [uv](https://docs.astral.sh/uv/) and [just](https://just.system
 
 `just check` and `just fix` need `gh`, logged in, with the [gh-actions-lock](https://github.com/github/gh-actions-lock) extension.
 
-To run the development server:
+To run the development server, first creating the database and a user to log in as:
 
 ```sh
-DJANGO_DEBUG=true DJANGO_SECRET_KEY=dev uv run python manage.py runserver
+export DJANGO_DEBUG=true DJANGO_SECRET_KEY=dev
+uv run python manage.py migrate
+uv run python manage.py createsuperuser
+uv run python manage.py runserver
 ```
+
+Every page needs a login, except the login page itself and `/api/health`.
 
 In production, gunicorn serves `swactory.wsgi`, with `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS` set.
 

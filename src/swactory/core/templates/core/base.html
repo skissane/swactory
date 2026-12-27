@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="description" content="swactory">
+        <title>{% block title %}swactory{% endblock title %}</title>
+    </head>
+    <body>
+        {% if user.is_authenticated %}
+            <form method="post" action="{% url 'logout' %}">
+                {% csrf_token %}
+                {{ user.get_username }}
+                <button type="submit">Log out</button>
+            </form>
+        {% endif %}
+        {% block content %}
+        {% endblock content %}
+    </body>
+</html>

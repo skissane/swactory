@@ -15,7 +15,8 @@ Replace this sentence with a one-line description of the project.
 
 - `src/swactory/` is the package.
   It's a Django project, with its settings in `settings.py`, its URLs in `urls.py` and its API, made with django-ninja, in `api.py`.
-- `src/swactory/core/` is its first Django app.
+- `src/swactory/core/` is its first Django app, which holds the queue of jobs and the workers that run them.
+  Only `jobs.py` there may make a job or change its status, so that every change is checked.
 - `manage.py` runs Django's management commands, as does the `swactory` command.
 - `tests/` holds the tests, which `just test` runs.
 - `justfile` holds the recipes that CI runs, which `just --list` lists.

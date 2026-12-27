@@ -1,0 +1,138 @@
+"""The controller's queue: jobs, the workers that run them, and their logs.
+
+`swactory.core.jobs` makes jobs and changes their status. Nothing else should.
+"""
+
+from typing import override
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.core.validators import RegexValidator
+from django.db import models
+
+
+class Worker(models.Model):
+    """A machine that runs jobs."""
+
+    name = models.CharField(max_length=100, unique=True)
+    enabled = models.BooleanField(default=True, help_text="Whether it may take new jobs.")
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(null=True, blank=True, editable=False)
+
+    class Meta:
+        ordering = ["name"]
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
+class Job(models.Model):
+    """A request to run one repoutils command, and what came of it."""
+
+    class Command(models.TextChoices):
+        PLAN_ISSUE = "plan-issue", "Plan an issue"
+        IMPLEMENT_ISSUE = "implement-issue", "Implement an issue"
+        REVIEW_PR = "review-pr", "Review a pull request"
+
+    class Harness(models.TextChoices):
+        """The agents that repoutils can run, by its names for them."""
+
+        AGY = "agy", "Antigravity"
+        CODEX = "codex", "Codex"
+        CLAUDE = "claude", "Claude Code"
+
+    class Effort(models.TextChoices):
+        LOW = "low", "Low"
+        MEDIUM = "medium", "Medium"
+        HIGH = "high", "High"
+        XHIGH = "xhigh", "Extra high"
+        MAX = "max", "Max"
+
+    class Status(models.TextChoices):
+        QUEUED = "queued", "Queued"
+        RUNNING = "running", "Running"
+        # Someone asked to cancel it, and its worker hasn't yet said that it stopped.
+        CANCELLING = "cancelling", "Cancelling"
+        SUCCEEDED = "succeeded", "Succeeded"
+        FAILED = "failed", "Failed"
+        CANCELLED = "cancelled", "Cancelled"
+        # Its worker went quiet, so nobody knows how far it got.
+        LOST = "lost", "Lost"
+
+    command = models.CharField(max_length=20, choices=Command)
+    url = models.URLField(help_text="The GitHub issue or pull request.")
+    # From the URL, in lower case, as GitHub ignores case in names.
+    repository = models.CharField(max_length=200, editable=False)
+
+    # The command's options, each checked, as a worker runs a command made from them.
+    harness = models.CharField(max_length=10, choices=Harness)
+    model = models.CharField(
+        max_length=100,
+        blank=True,
+        help_text="Leave blank for the agent's default.",
+        # It can't start with "-", which would make it another option.
+        validators=[RegexValidator(r"\A[A-Za-z0-9][A-Za-z0-9 ._:/@+()\[\]-]*\Z", "Enter a model's name.")],
+    )
+    effort = models.CharField(
+        max_length=10, choices=Effort, blank=True, help_text="Leave blank for the agent's default."
+    )
+    plan = models.BooleanField(default=False, help_text="Plan the issue first, unless it has a current plan.")
+    review = models.BooleanField(default=False, help_text="Review the pull request once its checks finish.")
+
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="jobs"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    status = models.CharField(max_length=20, choices=Status, default=Status.QUEUED, editable=False)
+    worker = models.ForeignKey(
+        Worker, on_delete=models.PROTECT, null=True, blank=True, editable=False, related_name="jobs"
+    )
+    # The secret that proves an update comes from the claim that's running the job.
+    lease = models.CharField(max_length=64, blank=True, editable=False)
+    lease_expires_at = models.DateTimeField(null=True, blank=True, editable=False)
+    started_at = models.DateTimeField(null=True, blank=True, editable=False)
+    finished_at = models.DateTimeField(null=True, blank=True, editable=False)
+    # Negative if a signal ended the command, as in Python's subprocess.
+    exit_code = models.IntegerField(null=True, blank=True, editable=False)
+    result = models.TextField(blank=True, editable=False, help_text="What the command printed to standard output.")
+
+    class Meta:
+        ordering = ["-pk"]
+        indexes = [models.Index(fields=["status", "id"], name="job_status_id")]
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.command} {self.url}"
+
+    @override
+    def clean(self) -> None:
+        super().clean()
+        errors: dict[str, str] = {}
+        if self.command != self.Command.IMPLEMENT_ISSUE:
+            for field in ("plan", "review"):
+                if getattr(self, field):
+                    errors[field] = f"Only {self.Command.IMPLEMENT_ISSUE} takes this option."
+        if self.harness == self.Harness.CODEX and self.effort == self.Effort.MAX:
+            errors["effort"] = "Codex has no max effort."
+        if errors:
+            raise ValidationError(errors)
+
+
+class LogLine(models.Model):
+    """A line that a job's command printed to standard error."""
+
+    job = models.ForeignKey(Job, on_delete=models.CASCADE, related_name="log_lines")
+    # Numbered by the worker, so that sending a line twice stores it once.
+    sequence = models.PositiveIntegerField()
+    time = models.DateTimeField(help_text="When the worker read it.")
+    text = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["job", "sequence"]
+        constraints = [models.UniqueConstraint(fields=["job", "sequence"], name="unique_log_line")]
+
+    @override
+    def __str__(self) -> str:
+        return self.text
