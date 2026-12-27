@@ -41,6 +41,10 @@ INSTALLED_APPS = [
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
+    # Has whitenoise serve the static files for runserver too. Django's own way
+    # sends no Cache-Control, so a browser may go on using an old stylesheet.
+    # It must come before staticfiles, whose runserver it replaces.
+    "whitenoise.runserver_nostatic",
     "django.contrib.staticfiles",
     "swactory.core",
 ]

@@ -17,7 +17,7 @@ TIMEOUT = 10.0
 _KINDS = {
     "ghp_": "Personal access token (classic)",
     "github_pat_": "Personal access token (fine-grained)",
-    "gho_": "OAuth token, as `gh auth login` makes",
+    "gho_": "OAuth token, such as the one gh uses",
     "ghu_": "GitHub App token for a user",
     "ghs_": "GitHub App token for an installation",
 }
