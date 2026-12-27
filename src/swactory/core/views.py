@@ -3,6 +3,7 @@
 from contextlib import suppress
 from typing import Any
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
@@ -11,7 +12,7 @@ from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST, require_safe
 
-from swactory.core import jobs
+from swactory.core import github, jobs
 from swactory.core.forms import JobForm, PortfolioForm
 from swactory.core.models import Job, LogLine, Portfolio, Worker
 
@@ -110,7 +111,10 @@ def portfolios(request: HttpRequest) -> HttpResponse:
 
 
 def _check_staff(request: HttpRequest) -> None:
-    """Refuse anyone but staff, as a portfolio decides which repositories agents work on."""
+    """Refuse anyone but staff.
+
+    A portfolio decides which repositories agents work on, and the controller's token isn't other users' business.
+    """
     if not (isinstance(request.user, User) and request.user.is_staff):
         raise PermissionDenied
 
@@ -132,3 +136,17 @@ def delete_portfolio(request: HttpRequest, portfolio_id: int) -> HttpResponse:
     _check_staff(request)
     get_object_or_404(Portfolio, pk=portfolio_id).delete()
     return redirect("portfolios")
+
+
+@require_safe
+def github_token(request: HttpRequest) -> HttpResponse:
+    """What the controller's GitHub token is, and what GitHub says about it, but never the token itself."""
+    _check_staff(request)
+    context: dict[str, Any] = {"has_token": bool(settings.GITHUB_TOKEN), "file": settings.GITHUB_TOKEN_FILE}
+    if settings.GITHUB_TOKEN:
+        context["kind"] = github.token_kind()
+        try:
+            context["info"] = github.token_info()
+        except github.AccessError as e:
+            context["error"] = e
+    return render(request, "core/github_token.html", context)

@@ -31,6 +31,25 @@ Running the agent in a microVM...
 [agent] 14 passed in 0.82s
 """
 
+# Runs manage.py with a made-up answer about the controller's token, so that nothing calls GitHub.
+SERVER = """\
+import sys
+from datetime import UTC, datetime
+from django.core.management import execute_from_command_line
+from swactory.core import github
+info = github.TokenInfo(
+    login="simon",
+    name="Simon",
+    scopes=["read:org", "repo"],
+    expires=datetime(2030, 1, 31, 9, 30, tzinfo=UTC),
+    limit="5000",
+    remaining="4988",
+    resets=datetime(2030, 1, 1, 12, 45, tzinfo=UTC),
+)
+github.token_info = lambda: info
+execute_from_command_line(["manage.py", *sys.argv[1:]])
+"""
+
 
 def add_jobs() -> tuple[int, int]:
     """Make the jobs, and return the running one's ID and the finished one's."""
@@ -88,29 +107,34 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
         page.screenshot(path=DIRECTORY / f"{name}.png", full_page=True)
 
     page.goto(f"{url}/login/")
-    save("1-login")
+    save("01-login")
     page.fill("[name=username]", "simon")
     page.fill("[name=password]", PASSWORD)
     page.click("main button")
     page.wait_for_url(f"{url}/")
-    save("2-jobs")
+    save("02-jobs")
     page.goto(f"{url}/jobs/new/")
-    save("3-new-job")
+    save("03-new-job")
     page.goto(f"{url}/jobs/{running}/")
-    save("4-running-job")
+    save("04-running-job")
     page.emulate_media(color_scheme="dark")
     page.goto(f"{url}/jobs/{finished}/")
-    save("5-finished-job-dark")
+    save("05-finished-job-dark")
     page.emulate_media(color_scheme="light")
     page.goto(f"{url}/workers/")
-    save("6-workers")
+    save("06-workers")
     page.goto(f"{url}/portfolios/")
-    save("7-portfolios")
+    save("07-portfolios")
     page.get_by_label("Edit Shop").click()
-    save("8-edit-portfolio")
+    save("08-edit-portfolio")
+    page.goto(f"{url}/github/")
+    save("09-github")
+    page.get_by_role("link", name="API", exact=True).click()
+    page.locator(".opblock").first.wait_for()
+    save("10-api")
     page.set_viewport_size({"width": 390, "height": 800})
     page.goto(f"{url}/jobs/{running}/")
-    save("9-running-job-phone")
+    save("11-running-job-phone")
 
 
 def wait_for_server(port: int) -> None:
@@ -130,6 +154,7 @@ def main() -> int:
             DJANGO_SECRET_KEY="only for the screenshots",
             DJANGO_DEBUG="true",
             DJANGO_DATABASE=f"{directory}/db.sqlite3",
+            SWACTORY_GITHUB_TOKEN="ghp_only-for-the-screenshots",
         )
         django.setup()
         call_command("migrate", verbosity=0)
@@ -137,7 +162,7 @@ def main() -> int:
         with socket.socket() as free:
             free.bind(("127.0.0.1", 0))
             port = free.getsockname()[1]
-        args = [sys.executable, "manage.py", "runserver", "--noreload", f"127.0.0.1:{port}"]
+        args = [sys.executable, "-c", SERVER, "runserver", "--noreload", f"127.0.0.1:{port}"]
         with subprocess.Popen(args, stderr=subprocess.DEVNULL) as server:
             try:
                 wait_for_server(port)

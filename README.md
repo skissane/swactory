@@ -14,7 +14,7 @@ The project uses [uv](https://docs.astral.sh/uv/) and [just](https://just.system
 
 `just check` and `just fix` need `gh`, logged in, with the [gh-actions-lock](https://github.com/github/gh-actions-lock) extension.
 
-Start the development server and open <http://127.0.0.1:8000/>:
+Start the development server and open <http://127.0.0.1:8387/>:
 
 ```sh
 just run
@@ -28,13 +28,23 @@ just run-worker
 ```
 
 Its agents run in microVMs, or on this machine, with its credentials, if you add `--on-host`.
+To use another port, set `SWACTORY_PORT` for both.
 Both keep their files in the current directory, where Git ignores them.
+If `gh` is logged in, the server uses its token to check that repositories exist.
 
 ### How it works
 
 A portfolio is a named collection of related GitHub repositories, which can belong to different organisations.
 Any worker can run jobs for the repositories in any portfolio, and nobody can submit a job for another repository.
 Only staff can change portfolios.
+
+The controller asks GitHub whether a repository exists before adding it to a portfolio.
+For that it needs a token, in `SWACTORY_GITHUB_TOKEN` or in a file that `SWACTORY_GITHUB_TOKEN_FILE` names.
+Without one, it checks only that the name looks right.
+A fine-grained token needs only read access to metadata, but it covers just one owner's repositories and public ones.
+For private repositories of several owners, use a classic token with the `repo` scope, though that can also write to them.
+Staff can see what GitHub says about the token on the GitHub page.
+Workers don't use this token, so a worker's own login must be able to see the repository too.
 
 The home page lists the jobs, and links to the form that submits one.
 A job's page follows its log while it runs, and can cancel it.
@@ -52,7 +62,7 @@ Running the command again replaces it, and `--revoke` takes it away.
 To run a worker without `just`, put the token in a file that only you can read:
 
 ```sh
-uv run swactory worker --controller http://127.0.0.1:8000 --token-file worker-token --isolate
+uv run swactory worker --controller http://127.0.0.1:8387 --token-file worker-token --isolate
 ```
 
 It needs `repoutils` on its `PATH`, or a command for it in `--repoutils`.

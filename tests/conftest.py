@@ -13,6 +13,8 @@ def pytest_configure() -> None:
     settings.SECRET_KEY = "a key only for the tests"
     settings.DEBUG = False
     settings.ALLOWED_HOSTS = ["testserver"]
+    settings.GITHUB_TOKEN = ""
+    settings.GITHUB_TOKEN_FILE = ""
 
 
 @pytest.fixture(scope="session", autouse=True)

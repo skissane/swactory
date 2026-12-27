@@ -8,6 +8,9 @@ no secret is committed:
   once and kept in `secret_key` in the current directory.
 - DJANGO_DEBUG set to `true`, in any case, turns DEBUG on.
 - DJANGO_ALLOWED_HOSTS is a comma-separated list of the host names to serve.
+- SWACTORY_GITHUB_TOKEN is the token that the controller calls the GitHub API
+  with, and SWACTORY_GITHUB_TOKEN_FILE is a file to read it from instead.
+  Without one, it doesn't check that repositories exist.
 """
 
 import os
@@ -25,13 +28,26 @@ DEBUG = os.environ.get("DJANGO_DEBUG", "").lower() == "true"
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "") or (read_or_create(Path("secret_key")) if DEBUG else "")
 ALLOWED_HOSTS = [host.strip() for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if host.strip()]
 
+GITHUB_TOKEN_FILE = os.environ.get("SWACTORY_GITHUB_TOKEN_FILE", "")
+GITHUB_TOKEN = (
+    Path(GITHUB_TOKEN_FILE).read_text(encoding="utf-8")
+    if GITHUB_TOKEN_FILE
+    else os.environ.get("SWACTORY_GITHUB_TOKEN", "")
+).strip()
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
     "django.contrib.messages",
+    # Has whitenoise serve the static files for runserver too. Django's own way
+    # sends no Cache-Control, so a browser may go on using an old stylesheet.
+    # It must come before staticfiles, whose runserver it replaces.
+    "whitenoise.runserver_nostatic",
     "django.contrib.staticfiles",
+    # For the API docs' scripts and styles, which otherwise come from another site.
+    "ninja",
     "swactory.core",
 ]
 
