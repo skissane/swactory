@@ -19,6 +19,14 @@ _REPOSITORY = re.compile(
 )
 
 
+def _clean_repository(text: str) -> str:
+    """The name, in lower case, of the repository that text names or is the URL of."""
+    match = _REPOSITORY.fullmatch(text)
+    if match is None or len(match[1]) > 200:
+        raise ValidationError(f"{text} isn't a GitHub repository, such as owner/repo.")
+    return match[1].lower()
+
+
 class JobForm(forms.ModelForm[Job]):
     """Asks for a job, which `submit` queues."""
 
@@ -69,10 +77,7 @@ class PortfolioForm(forms.ModelForm[Portfolio]):
         """The repositories' names, in lower case, with each only once."""
         names: dict[str, None] = {}
         for line in self.cleaned_data["repositories"].split():
-            match = _REPOSITORY.fullmatch(line)
-            if match is None or len(match[1]) > 200:
-                raise ValidationError(f"{line} isn't a GitHub repository, such as owner/repo.")
-            names[match[1].lower()] = None
+            names[_clean_repository(line)] = None
         return list(names)
 
     @override
@@ -85,3 +90,14 @@ class PortfolioForm(forms.ModelForm[Portfolio]):
                 (PortfolioRepository(portfolio=portfolio, name=name) for name in names), ignore_conflicts=True
             )
         return portfolio
+
+
+class PortfolioRepositoryForm(forms.ModelForm[PortfolioRepository]):
+    """One of a portfolio's repositories, in the admin."""
+
+    class Meta:
+        model = PortfolioRepository
+        fields = ["name"]
+
+    def clean_name(self) -> str:
+        return _clean_repository(self.cleaned_data["name"])

@@ -1,4 +1,4 @@
-"""The admin pages for workers and jobs."""
+"""The admin pages for portfolios, workers and jobs."""
 
 from typing import override
 
@@ -9,7 +9,31 @@ from django.template.response import TemplateResponse
 from django.utils.cache import add_never_cache_headers
 
 from swactory.core import worker_tokens
-from swactory.core.models import Job, Worker
+from swactory.core.forms import PortfolioRepositoryForm
+from swactory.core.models import Job, Portfolio, PortfolioRepository, Worker
+
+
+class PortfolioRepositoryInline(admin.TabularInline[PortfolioRepository, Portfolio]):
+    model = PortfolioRepository
+    form = PortfolioRepositoryForm
+    extra = 3
+    verbose_name = "repository"
+    verbose_name_plural = "repositories"
+
+
+@admin.register(Portfolio)
+class PortfolioAdmin(admin.ModelAdmin[Portfolio]):
+    list_display = ("name", "repository_names")
+    search_fields = ("name", "repositories__name")
+    inlines = (PortfolioRepositoryInline,)
+
+    @override
+    def get_queryset(self, request: HttpRequest) -> QuerySet[Portfolio]:
+        return super().get_queryset(request).prefetch_related("repositories")
+
+    @admin.display(description="Repositories")
+    def repository_names(self, portfolio: Portfolio) -> str:
+        return ", ".join(str(repository) for repository in portfolio.repositories.all())
 
 
 @admin.register(Worker)

@@ -67,3 +67,19 @@ def test_only_staff_can_change_portfolios(client: Client) -> None:
     assert client.post(f"/portfolios/{portfolio.pk}/", {"name": "x", "repositories": "a/b"}).status_code == 403
     assert client.post(f"/portfolios/{portfolio.pk}/delete/").status_code == 403
     assert names(portfolio) == ["owner/repo"]
+
+
+def test_the_admin(admin_client: Client) -> None:
+    def add(*repositories: str) -> str:
+        fields = {f"repositories-{i}-name": name for i, name in enumerate(repositories)}
+        counts = {"repositories-TOTAL_FORMS": str(len(repositories)), "repositories-INITIAL_FORMS": "0"}
+        response = admin_client.post("/admin/core/portfolio/add/", {"name": "Shop", **counts, **fields}, follow=True)
+        return response.content.decode()
+
+    assert "/admin/core/portfolio/" in admin_client.get("/admin/").content.decode()
+    assert "nonsense isn&#x27;t a GitHub repository" in add("nonsense")
+    assert "Please correct the duplicate" in add("owner/repo", "Owner/Repo")
+    assert not Portfolio.objects.exists()
+    # The list of portfolios.
+    assert "another-org/tool, owner/repo" in add("Owner/Repo", "https://github.com/another-org/tool")
+    assert names(Portfolio.objects.get()) == ["another-org/tool", "owner/repo"]
