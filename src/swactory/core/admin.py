@@ -1,15 +1,19 @@
 """The admin pages for portfolios, workers and jobs."""
 
-from typing import override
+import re
+from contextlib import suppress
+from typing import Any, override
 
 from django.contrib import admin, messages
+from django.core.exceptions import ValidationError
 from django.db.models import QuerySet
+from django.forms.models import BaseInlineFormSet
 from django.http import HttpRequest, HttpResponse
 from django.template.response import TemplateResponse
 from django.utils.cache import add_never_cache_headers
 
-from swactory.core import worker_tokens
-from swactory.core.forms import PortfolioRepositoryForm
+from swactory.core import github, worker_tokens
+from swactory.core.forms import PortfolioRepositoryForm, clean_repository
 from swactory.core.models import Job, Portfolio, PortfolioRepository, Worker
 
 
@@ -29,6 +33,24 @@ class PortfolioRepositoryInline(admin.TabularInline[PortfolioRepository, Portfol
     def has_change_permission(self, request: HttpRequest, obj: Portfolio | None = None) -> bool:
         return False
 
+    @override
+    def get_formset(
+        self, request: HttpRequest, obj: Portfolio | None = None, **kwargs: Any
+    ) -> type[BaseInlineFormSet[PortfolioRepository, Portfolio, Any]]:
+        problems = getattr(request, "repository_problems", {})
+        form = type("CheckedRepositoryForm", (PortfolioRepositoryForm,), {"problems": problems})
+        return super().get_formset(request, obj, **{"form": form, **kwargs})
+
+
+def _posted_repositories(request: HttpRequest) -> list[str]:
+    """The valid names in the inline's new rows, which are the only ones with a name field."""
+    names = []
+    for key, text in request.POST.items():
+        if re.fullmatch(r"repositories-[0-9]+-name", key):
+            with suppress(ValidationError):
+                names.append(clean_repository(str(text).strip()))
+    return names
+
 
 @admin.register(Portfolio)
 class PortfolioAdmin(admin.ModelAdmin[Portfolio]):
@@ -39,6 +61,19 @@ class PortfolioAdmin(admin.ModelAdmin[Portfolio]):
     @override
     def get_queryset(self, request: HttpRequest) -> QuerySet[Portfolio]:
         return super().get_queryset(request).prefetch_related("repositories")
+
+    @override
+    def changeform_view(
+        self,
+        request: HttpRequest,
+        object_id: str | None = None,
+        form_url: str = "",
+        extra_context: dict[str, Any] | None = None,
+    ) -> HttpResponse:
+        # Django validates the forms in a transaction, which must not wait for GitHub.
+        if request.method == "POST":
+            request.repository_problems = github.find_problems(_posted_repositories(request))  # type: ignore[attr-defined]
+        return super().changeform_view(request, object_id, form_url, extra_context)
 
     @admin.display(description="Repositories")
     def repository_names(self, portfolio: Portfolio) -> str:

@@ -1,7 +1,8 @@
 """The app's forms."""
 
 import re
-from typing import Any, cast, override
+from collections.abc import Mapping
+from typing import Any, ClassVar, cast, override
 
 from django import forms
 from django.contrib.auth.models import User
@@ -9,7 +10,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.forms import BoundField
 
-from swactory.core import jobs
+from swactory.core import github, jobs
 from swactory.core.models import Job, Portfolio, PortfolioRepository
 
 _OPTIONS = ("plan", "review")
@@ -19,7 +20,7 @@ _REPOSITORY = re.compile(
 )
 
 
-def _clean_repository(text: str) -> str:
+def clean_repository(text: str) -> str:
     """The name, in lower case, of the repository that text names or is the URL of."""
     match = _REPOSITORY.fullmatch(text)
     if match is None or len(match[1]) > 200:
@@ -87,7 +88,10 @@ class PortfolioForm(forms.ModelForm[Portfolio]):
             del self.fields["remove"]
 
     def clean_add(self) -> list[str]:
-        return [_clean_repository(line) for line in self.cleaned_data["add"].split()]
+        names = [clean_repository(line) for line in self.cleaned_data["add"].split()]
+        if problems := github.find_problems(names):
+            raise ValidationError(list(problems.values()))
+        return names
 
     @override
     def save(self, commit: bool = True) -> Portfolio:
@@ -105,9 +109,15 @@ class PortfolioForm(forms.ModelForm[Portfolio]):
 class PortfolioRepositoryForm(forms.ModelForm[PortfolioRepository]):
     """One of a portfolio's repositories, in the admin."""
 
+    # What `github.find_problems` found, which the admin sets, as it validates forms in a transaction.
+    problems: ClassVar[Mapping[str, str]] = {}
+
     class Meta:
         model = PortfolioRepository
         fields = ["name"]
 
     def clean_name(self) -> str:
-        return _clean_repository(self.cleaned_data["name"])
+        name = clean_repository(self.cleaned_data["name"])
+        if name in self.problems:
+            raise ValidationError(self.problems[name])
+        return name

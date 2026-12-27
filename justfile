@@ -23,11 +23,11 @@ lock-check:
 sync:
     uv sync --group dev
 
-# Run the development server (DEBUG on, database and secret key in the current directory), making an admin user the first time
+# Run the development server (DEBUG on, database and secret key in the current directory, GitHub token from `gh`), making an admin user the first time
 run *args:
     DJANGO_DEBUG=true uv run python manage.py migrate --noinput
     DJANGO_DEBUG=true uv run python manage.py ensure_superuser
-    DJANGO_DEBUG=true uv run python manage.py runserver {{ args }}
+    DJANGO_DEBUG=true SWACTORY_GITHUB_TOKEN="${SWACTORY_GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}" uv run python manage.py runserver {{ args }}
 
 # Run a worker for the development server, which `just run` starts (add --on-host to run agents on this machine, not in microVMs)
 [positional-arguments]

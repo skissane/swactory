@@ -17,6 +17,7 @@ Replace this sentence with a one-line description of the project.
   It's a Django project, with its settings in `settings.py`, its URLs in `urls.py` and its API, made with django-ninja, in `api.py`.
 - `src/swactory/core/` is its first Django app, which holds the portfolios of repositories, the queue of jobs and the workers that run them.
   Only `jobs.py` there may make a job or change its status, so that every change is checked.
+  `github.py` there calls the GitHub API, which must never happen in a transaction, as that stops every other write.
   `worker_api.py` there is the API that workers call, with the tokens of `worker_tokens.py`.
   `views.py` there has the pages, which poll for changes with htmx, a copy of which is in `static/core/vendor/`.
   Log lines and results come from agents and GitHub, so never mark them as safe in a template.
