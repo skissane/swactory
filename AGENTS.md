@@ -28,7 +28,10 @@ A software factory: a web controller and workers that run coding agents on GitHu
 - `manage.py` runs Django's management commands, as does the `swactory` command, which also runs the worker.
 - `tests/` holds the tests, which `just test` runs.
 - `scripts/screenshots.py` takes the screenshots of each page that CI posts to a pull request, so add new pages to it.
-- `deploy/` holds the systemd units and the scripts that install them, which `docs/deployment.md` describes.
+- `deploy/` holds the scripts that install the controller and a worker, with their Compose file and systemd units.
+  `docs/deployment.md` describes them.
+- `Dockerfile` builds the controller's image, which CI tests and, on `main`, publishes.
+  Workers don't use it.
 - `justfile` holds the recipes that CI runs, which `just --list` lists.
 - `.github/workflows/` holds the GitHub Actions workflows.
 

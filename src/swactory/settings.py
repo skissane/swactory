@@ -30,7 +30,7 @@ DEBUG = os.environ.get("DJANGO_DEBUG", "").lower() == "true"
 SECRET_KEY = os.environ.get("DJANGO_SECRET_KEY", "") or (read_or_create(Path("secret_key")) if DEBUG else "")
 ALLOWED_HOSTS = [host.strip() for host in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if host.strip()]
 
-# gunicorn believes X-Forwarded-Proto from a proxy on this machine, so Django needs no setting for that.
+# gunicorn turns a proxy's X-Forwarded-Proto into the request's scheme, so Django needs no setting for that.
 SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = os.environ.get("DJANGO_HTTPS", "").lower() == "true"
 
 GITHUB_TOKEN_FILE = os.environ.get("SWACTORY_GITHUB_TOKEN_FILE", "")

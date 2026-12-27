@@ -1,36 +1,39 @@
 # Deployment
 
-The controller is a web server that keeps the queue of jobs, and one machine runs it.
+The controller is a web server that keeps the queue of jobs, and one machine runs it, in Docker.
 Any number of workers run the jobs, on that machine or on others, and call the controller over HTTP.
-These steps use systemd, so they need Linux, apart from [a worker on a Mac](#a-worker-on-a-mac).
+Workers run on their machines directly, not in Docker.
+These steps are for Linux with systemd.
 
 ## The controller
 
-Install [uv](https://docs.astral.sh/uv/) for every user, as root needs it too:
+Install [Docker](https://docs.docker.com/engine/install/) with its Compose plugin.
+Then clone the repository and run the installer:
 
 ```sh
-curl -LsSf https://astral.sh/uv/install.sh | sudo env UV_INSTALL_DIR=/usr/local/bin sh
+git clone https://github.com/skissane/swactory
+sudo swactory/deploy/install-controller
 ```
 
-Then clone the repository and install the service:
+It pulls the image that CI built from the commit that's checked out, so CI must have finished with that commit.
+To build the image on this machine instead, add `--build`.
+It then starts the controller as the `swactory` systemd service, and prints the password of the `admin` user, once.
 
-```sh
-sudo git clone https://github.com/skissane/swactory /opt/swactory
-sudo /opt/swactory/deploy/install-controller
-```
+| Path | Holds |
+| --- | --- |
+| `/etc/swactory/controller.env` | The settings, with a secret key that the installer made |
+| `/etc/swactory/compose.yaml`, `/etc/swactory/image.env` | What Docker runs, which each install replaces |
+| `/var/lib/swactory` | The database and its backups |
 
-This makes a `swactory` user, a database in `/var/lib/swactory`, and an `admin` user, whose password it prints once.
-It writes the settings, with a new secret key, to `/etc/swactory/controller.env`.
-After you change those, run `sudo systemctl restart swactory`.
-
+After you change the settings, run `sudo systemctl restart swactory`.
 Set `SWACTORY_GITHUB_TOKEN` there so that the controller can check that repositories exist, as the [README](../README.md#how-it-works) describes.
 `SWACTORY_PORT` replaces the port, which is 8387.
 
-`deploy/manage` runs a management command with the service's user and settings.
+`deploy/manage` runs a management command in the container.
 For example, this changes the password of `admin`:
 
 ```sh
-sudo /opt/swactory/deploy/manage changepassword admin
+sudo swactory/deploy/manage changepassword admin
 ```
 
 ## Reaching it from other machines
@@ -106,7 +109,7 @@ A worker has no terminal, so an agent that isn't signed in fails its jobs.
 On the controller, make a token for the worker, which it prints once:
 
 ```sh
-sudo /opt/swactory/deploy/manage worker_token my-worker
+sudo swactory/deploy/manage worker_token my-worker
 ```
 
 Back on the worker's machine, clone the repository and install the service, which asks for the controller's URL and the token:
@@ -126,49 +129,30 @@ With `--isolate`, jobs that use Claude Code or Codex still take turns.
 
 Stopping or restarting a worker stops its jobs, and the controller shows them as failed.
 
-### A worker on a Mac
-
-There's no service for macOS yet, so run the worker in a terminal, with its token in a file that only you can read:
-
-```sh
-cd ~/swactory
-uv run --no-dev swactory worker --controller https://swactory.example.com --token-file ~/.swactory-token --isolate
-```
-
-`--isolate` needs Apple Silicon.
-Ctrl-C stops the worker and its jobs.
-
 ## Backups
 
 The database holds everything but the settings.
-SQLite can copy it safely while the controller runs:
+This copies it to `/var/lib/swactory/backups`, while the controller runs:
 
 ```sh
-sudo sqlite3 /var/lib/swactory/db.sqlite3 "VACUUM INTO '/root/swactory-$(date +%F).sqlite3'"
-sudo cp /etc/swactory/controller.env /root/
+sudo swactory/deploy/manage backup
 ```
 
-Both files are secret, so keep them where only you can read them.
+Keep a copy of that file and of `/etc/swactory/controller.env` on another machine.
+Both are secret, so keep them where only you can read them.
 A worker needs no backup, as its own database holds only what it hasn't sent yet.
-
-To restore the database:
-
-```sh
-sudo systemctl stop swactory
-sudo rm -f /var/lib/swactory/db.sqlite3-wal /var/lib/swactory/db.sqlite3-shm
-sudo install -o swactory -g swactory -m 600 /root/swactory-2027-01-31.sqlite3 /var/lib/swactory/db.sqlite3
-sudo systemctl start swactory
-```
 
 ## Upgrades
 
-Back up the database first, as an upgrade can change it.
-Then upgrade the controller, which also updates the database:
+Upgrade the controller first:
 
 ```sh
-sudo git -C /opt/swactory pull
-sudo /opt/swactory/deploy/install-controller
+git -C swactory pull
+sudo swactory/deploy/install-controller
 ```
+
+If the new version changes the database's structure, it first copies the database to a `pre-migrate-` file in `/var/lib/swactory/backups`.
+It keeps the five newest of those.
 
 Upgrade each worker next, once it has no jobs, as this restarts it:
 
@@ -178,9 +162,28 @@ git -C ~/swactory pull
 uv tool upgrade repoutils
 ```
 
+### Going back
+
+The installer says which image was running before, and keeps the three newest.
+To go back to one, name it:
+
+```sh
+sudo swactory/deploy/install-controller --image ghcr.io/skissane/swactory:sha-<commit>
+```
+
+If the upgrade changed the database, stop the controller and restore the copy before you run that command.
+This loses whatever happened since the upgrade:
+
+```sh
+sudo systemctl stop swactory
+sudo rm -f /var/lib/swactory/db.sqlite3-wal /var/lib/swactory/db.sqlite3-shm
+sudo cp /var/lib/swactory/backups/pre-migrate-<time>.sqlite3 /var/lib/swactory/db.sqlite3
+```
+
 ## When something goes wrong
 
-- `journalctl -u swactory` has the controller's log, and `journalctl --user -u swactory-worker` has a worker's.
+- `journalctl CONTAINER_NAME=swactory-web-1` has the controller's log, and `journalctl --user -u swactory-worker` has a worker's.
+- `journalctl CONTAINER_NAME=swactory-migrate-1` has the log of the last upgrade of the database.
 - **Bad Request (400)** means that `DJANGO_ALLOWED_HOSTS` lacks the name in the browser's address bar.
 - **CSRF verification failed** usually means that the proxy doesn't set `X-Forwarded-Proto`.
 - **A job that stays queued** needs a connected worker, and its repository in a portfolio.

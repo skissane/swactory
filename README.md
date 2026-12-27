@@ -72,7 +72,7 @@ A controller on another machine needs an `https` URL, unless you pass `--allow-h
 The worker keeps what it hasn't sent in its own SQLite database, so it loses nothing while the controller is down.
 Ctrl-C stops its jobs, reports them as failed, and then stops the worker.
 
-[docs/deployment.md](docs/deployment.md) describes how to run the controller and workers as services.
+[docs/deployment.md](docs/deployment.md) describes how to run the controller, in Docker, and the workers for real.
 
 [AGENTS.md](AGENTS.md) gives the conventions that every change follows.
 

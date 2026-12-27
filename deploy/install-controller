@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs the controller, or upgrades it to the commit that's checked out.
 set -euo pipefail
+umask 022
 
 usage="Usage: sudo $0 [--build | --image IMAGE]
 
