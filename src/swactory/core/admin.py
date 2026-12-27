@@ -14,11 +14,20 @@ from swactory.core.models import Job, Portfolio, PortfolioRepository, Worker
 
 
 class PortfolioRepositoryInline(admin.TabularInline[PortfolioRepository, Portfolio]):
+    """Adds and deletes repositories. It can't change one into another, which is too easy to do by accident."""
+
     model = PortfolioRepository
     form = PortfolioRepositoryForm
     extra = 3
     verbose_name = "repository"
     verbose_name_plural = "repositories"
+
+    class Media:
+        css = {"all": ["core/admin.css"]}
+
+    @override
+    def has_change_permission(self, request: HttpRequest, obj: Portfolio | None = None) -> bool:
+        return False
 
 
 @admin.register(Portfolio)

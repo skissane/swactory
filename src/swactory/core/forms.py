@@ -1,7 +1,7 @@
 """The app's forms."""
 
 import re
-from typing import Any, override
+from typing import Any, cast, override
 
 from django import forms
 from django.contrib.auth.models import User
@@ -56,10 +56,20 @@ class JobForm(forms.ModelForm[Job]):
 
 
 class PortfolioForm(forms.ModelForm[Portfolio]):
-    """Names a portfolio, and lists its repositories."""
+    """Names a portfolio, adds repositories to it and removes them.
 
-    repositories = forms.CharField(
-        widget=forms.Textarea(attrs={"rows": 10, "placeholder": "owner/repo", "spellcheck": "false"}),
+    It can't change one repository into another, which is too easy to do by accident.
+    """
+
+    remove = forms.ModelMultipleChoiceField(
+        PortfolioRepository.objects.none(),
+        required=False,
+        widget=forms.CheckboxSelectMultiple,
+        label="Repositories to remove",
+    )
+    add = forms.CharField(
+        widget=forms.Textarea(attrs={"rows": 6, "placeholder": "owner/repo", "spellcheck": "false"}),
+        label="Repositories to add",
         help_text="One on each line, as owner/repo or its GitHub URL. They can belong to different organisations.",
     )
 
@@ -69,25 +79,25 @@ class PortfolioForm(forms.ModelForm[Portfolio]):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        if self.instance.pk is not None:
-            names = self.instance.repositories.values_list("name", flat=True)
-            self.initial["repositories"] = "\n".join(names)
+        current = PortfolioRepository.objects.filter(portfolio=self.instance.pk)
+        if current.exists():
+            cast(forms.ModelMultipleChoiceField[PortfolioRepository], self.fields["remove"]).queryset = current
+            self.fields["add"].required = False
+        else:
+            del self.fields["remove"]
 
-    def clean_repositories(self) -> list[str]:
-        """The repositories' names, in lower case, with each only once."""
-        names: dict[str, None] = {}
-        for line in self.cleaned_data["repositories"].split():
-            names[_clean_repository(line)] = None
-        return list(names)
+    def clean_add(self) -> list[str]:
+        return [_clean_repository(line) for line in self.cleaned_data["add"].split()]
 
     @override
     def save(self, commit: bool = True) -> Portfolio:
         with transaction.atomic():
             portfolio = super().save(commit)
-            names = self.cleaned_data["repositories"]
-            portfolio.repositories.exclude(name__in=names).delete()
+            for repository in self.cleaned_data.get("remove", ()):
+                repository.delete()
             PortfolioRepository.objects.bulk_create(
-                (PortfolioRepository(portfolio=portfolio, name=name) for name in names), ignore_conflicts=True
+                (PortfolioRepository(portfolio=portfolio, name=name) for name in self.cleaned_data["add"]),
+                ignore_conflicts=True,
             )
         return portfolio
 

@@ -1,0 +1,3 @@
+/* The admin titles each row with its name, which the row already shows as text that can't be changed. */
+#repositories-group td.original p { display: none; }
+#repositories-group tr.has_original td { padding-top: 8px; }
