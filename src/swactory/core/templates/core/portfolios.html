@@ -18,7 +18,7 @@
             <ul class="repositories">
                 {% for repository in portfolio.repositories.all %}
                     <li>
-                        <a href="https://github.com/{{ repository.name }}">{{ repository.name }}</a>
+                        <a href="https://github.com/{{ repository.name }}">{{ repository }}</a>
                     </li>
                 {% endfor %}
             </ul>
