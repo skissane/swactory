@@ -28,6 +28,7 @@
                            {% if name == "portfolios" %}aria-current="page"{% endif %}>Portfolios</a>
                         <a href="{% url 'workers' %}"
                            {% if name == "workers" %}aria-current="page"{% endif %}>Workers</a>
+                        <a href="{% url 'api-1.0.0:openapi-view' %}">API</a>
                         {% if user.is_staff %}
                             <a href="{% url 'github_token' %}"
                                {% if name == "github_token" %}aria-current="page"{% endif %}>GitHub</a>

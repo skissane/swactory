@@ -38,3 +38,13 @@ def test_a_wrong_password(client: Client, user: User) -> None:
 
 def test_staff_see_a_link_to_the_admin(admin_client: Client) -> None:
     assert 'href="/admin/"' in admin_client.get("/").content.decode()
+
+
+@pytest.mark.usefixtures("user")
+def test_the_pages_link_to_the_api_docs(client: Client) -> None:
+    client.login(username="simon", password="a password only for the tests")
+    assert 'href="/api/docs"' in client.get("/").content.decode()
+    docs = client.get("/api/docs").content.decode()
+    assert "static/ninja/swagger-ui-bundle.js" in docs
+    # Nothing comes from another site.
+    assert "https://" not in docs

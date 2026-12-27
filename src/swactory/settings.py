@@ -46,6 +46,8 @@ INSTALLED_APPS = [
     # It must come before staticfiles, whose runserver it replaces.
     "whitenoise.runserver_nostatic",
     "django.contrib.staticfiles",
+    # For the API docs' scripts and styles, which otherwise come from another site.
+    "ninja",
     "swactory.core",
 ]
 

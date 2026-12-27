@@ -129,9 +129,12 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     save("08-edit-portfolio")
     page.goto(f"{url}/github/")
     save("09-github")
+    page.get_by_role("link", name="API", exact=True).click()
+    page.locator(".opblock").first.wait_for()
+    save("10-api")
     page.set_viewport_size({"width": 390, "height": 800})
     page.goto(f"{url}/jobs/{running}/")
-    save("10-running-job-phone")
+    save("11-running-job-phone")
 
 
 def wait_for_server(port: int) -> None:

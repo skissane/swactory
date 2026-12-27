@@ -38,7 +38,7 @@ h2 { margin: 2rem 0 .5rem; font-size: 1.1rem; }
     background: var(--panel);
 }
 
-.site-header nav { display: flex; gap: 1.25rem; flex: 1; }
+.site-header nav { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: .25rem 1.25rem; }
 .site-header a { text-decoration: none; }
 .site-header nav a { color: var(--text); }
 .site-header nav a[aria-current] { color: var(--accent); font-weight: 600; }
