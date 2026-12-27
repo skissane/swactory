@@ -11,12 +11,14 @@ from django.test import Client
 from django.utils import timezone
 
 from swactory.core import jobs
-from swactory.core.models import Job, LogLine, Worker
+from swactory.core.models import Job, LogLine, Portfolio, Worker
 from swactory.protocol import LEASE_DURATION
+
+# So that they can submit jobs for owner/repo.
+pytestmark = pytest.mark.usefixtures("portfolio")
 
 ISSUE = "https://github.com/owner/repo/issues/7"
 PULL = "https://github.com/owner/repo/pull/9"
-REPOSITORIES = ["owner/repo"]
 LEASE = "a lease"
 
 
@@ -46,7 +48,7 @@ def job_in(status: str, worker: Worker) -> Job:
         return job
     if status == "cancelled":
         return jobs.cancel(job.pk)
-    claimed = jobs.claim(worker, REPOSITORIES, LEASE)
+    claimed = jobs.claim(worker, LEASE)
     assert claimed == job
     match status:
         case "cancelling":
@@ -104,37 +106,48 @@ def test_submit_refuses(fields: dict[str, Any], field: str) -> None:
     assert not Job.objects.exists()
 
 
-def test_claim_takes_the_oldest_job_for_the_repositories(worker: Worker) -> None:
-    submit(url="https://github.com/owner/other/issues/1")
+def test_a_job_needs_its_repository_in_a_portfolio() -> None:
+    with pytest.raises(ValidationError, match="owner/other isn't in a portfolio") as error:
+        submit(url="https://github.com/owner/other/issues/1")
+    assert list(error.value.message_dict) == ["url"]
+
+
+def test_claim_takes_the_oldest_job_in_a_portfolio(worker: Worker) -> None:
+    other = Portfolio.objects.create(name="Other").repositories.create(name="another/repo")
+    passed_over = submit(url="https://github.com/another/repo/issues/1")
+    other.delete()
     first, second = submit(), submit()
-    claimed = jobs.claim(worker, ["Owner/Repo"], "first")
+    claimed = jobs.claim(worker, "first")
     assert claimed == first
     claimed.refresh_from_db()
     assert (claimed.status, claimed.worker) == ("running", worker)
     assert claimed.started_at is not None
     assert claimed.lease_expires_at == claimed.started_at + LEASE_DURATION
-    assert jobs.claim(worker, REPOSITORIES, "second") == second
-    assert jobs.claim(worker, REPOSITORIES, "third") is None
+    assert jobs.claim(worker, "second") == second
+    assert jobs.claim(worker, "third") is None
+    # It can run once its repository is back.
+    Portfolio.objects.get(name="Mine").repositories.create(name="another/repo")
+    assert jobs.claim(worker, "third") == passed_over
 
 
 def test_claiming_again_with_the_same_lease(worker: Worker) -> None:
     first, _second = submit(), submit()
-    assert jobs.claim(worker, REPOSITORIES, LEASE) == first
-    assert jobs.claim(worker, REPOSITORIES, LEASE) == first
+    assert jobs.claim(worker, LEASE) == first
+    assert jobs.claim(worker, LEASE) == first
     jobs.cancel(first.pk)
     # Even a job that's to be cancelled, as the worker has to say that it isn't running.
-    assert jobs.claim(worker, REPOSITORIES, LEASE) == first
+    assert jobs.claim(worker, LEASE) == first
     first.refresh_from_db()
     finish(first, 1)
     with pytest.raises(jobs.LeaseError, match="cancelled"):
-        jobs.claim(worker, REPOSITORIES, LEASE)
+        jobs.claim(worker, LEASE)
 
 
 def test_a_disabled_worker_gets_no_job(worker: Worker) -> None:
     submit()
     Worker.objects.update(enabled=False)
     # The caller's worker, read earlier, still says that it's enabled.
-    assert jobs.claim(worker, REPOSITORIES, LEASE) is None
+    assert jobs.claim(worker, LEASE) is None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -147,7 +160,7 @@ def test_competing_claims_never_get_the_same_job() -> None:
     def run(worker: Worker) -> None:
         try:
             start.wait()
-            while job := jobs.claim(worker, REPOSITORIES, secrets.token_hex()):
+            while job := jobs.claim(worker, secrets.token_hex()):
                 claimed.append(job.pk)
         finally:
             connection.close()
@@ -235,7 +248,7 @@ def test_a_lost_job_comes_back_with_its_worker(worker: Worker, before: str) -> N
     assert job.status == "lost"
     assert job.finished_at is not None
     # It isn't queued again.
-    assert jobs.claim(worker, REPOSITORIES, "another lease") is None
+    assert jobs.claim(worker, "another lease") is None
     back = jobs.update(job.pk, worker, LEASE, [])
     assert (back.status, back.finished_at) == (before, None)
 
@@ -250,7 +263,7 @@ def test_a_lost_job_can_finish(worker: Worker) -> None:
     assert finish(job_in("lost", worker), 0).status == "succeeded"
     # It remembers that someone asked to cancel it.
     cancelling = job_in("queued", worker)
-    jobs.claim(worker, REPOSITORIES, "another lease")
+    jobs.claim(worker, "another lease")
     jobs.cancel(cancelling.pk)
     expire(cancelling)
     cancelling.refresh_from_db()

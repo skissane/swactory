@@ -68,7 +68,6 @@ class Settings(NamedTuple):
     """What the worker's owner decides, whatever the controller asks for."""
 
     repoutils: Sequence[str]
-    repositories: frozenset[str]
     isolate: bool
     timing: Timing = Timing()
 
@@ -97,9 +96,7 @@ class Runner:
         """Run a job that was just claimed."""
         settings = self._settings
         try:
-            args = process.build_command(
-                settings.repoutils, job, repositories=settings.repositories, isolate=settings.isolate
-            )
+            args = process.build_command(settings.repoutils, job, isolate=settings.isolate)
             command = process.Command(args, self.log)
         except (process.JobError, OSError) as e:
             self.log(f"swactory: {e}")

@@ -1,0 +1,29 @@
+{% extends "core/base.html" %}
+{% block title %}Portfolios - swactory{% endblock title %}
+{% block content %}
+    <div class="title">
+        <h1>Portfolios</h1>
+        {% if user.is_staff %}<a class="button primary" href="{% url 'new_portfolio' %}">New portfolio</a>{% endif %}
+    </div>
+    <p class="muted">Workers run jobs for the repositories in these portfolios, and for no others.</p>
+    {% for portfolio in portfolios %}
+        <section class="panel">
+            <div class="title">
+                <h2>{{ portfolio }}</h2>
+                {% if user.is_staff %}
+                    <a href="{% url 'edit_portfolio' portfolio.pk %}"
+                       aria-label="Edit {{ portfolio }}">Edit</a>
+                {% endif %}
+            </div>
+            <ul class="repositories">
+                {% for repository in portfolio.repositories.all %}
+                    <li>
+                        <a href="https://github.com/{{ repository.name }}">{{ repository }}</a>
+                    </li>
+                {% endfor %}
+            </ul>
+        </section>
+    {% empty %}
+        <p class="empty">There are no portfolios yet.</p>
+    {% endfor %}
+{% endblock content %}

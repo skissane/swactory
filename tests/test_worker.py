@@ -22,7 +22,9 @@ from swactory.worker.main import work
 from swactory.worker.runner import Runner, Settings, Stop, Timing
 from swactory.worker.store import Store, StoredJob
 
-REPOSITORIES = frozenset({"owner/repo"})
+# So that they can submit jobs for owner/repo.
+pytestmark = pytest.mark.usefixtures("portfolio")
+
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_repoutils.py"))]
 FAST = Timing(step=0.02, keepalive=0.05, claim=0.05, max_backoff=0.05, interrupt=10, farewell=0.2)
 ISSUE = "https://github.com/owner/repo/issues/7"
@@ -72,7 +74,7 @@ def start(controller: Controller, store: Store) -> Iterator[Start]:
     running: list[tuple[Stop, threading.Thread]] = []
 
     def call(repoutils: Sequence[str] = FAKE, timing: Timing = FAST, isolate: bool = True, slots: int = 1) -> Stop:
-        settings = Settings(repoutils, REPOSITORIES, isolate, timing)
+        settings = Settings(repoutils, isolate, timing)
         stop = Stop()
         thread = threading.Thread(target=work, args=(controller, store, settings, stop, slots))
         thread.start()
@@ -231,7 +233,7 @@ def test_a_claim_with_a_used_lease(start: Start, controller: Controller, store: 
     first, second = submit(), submit()
     lease = store.next_lease()
     assert store.next_lease() == lease
-    assert controller.claim(lease, ["owner/repo"])
+    assert controller.claim(lease)
     controller.update(first.pk, lease, [], Ending(0, ""))
     start()
     wait_for(lambda: status(second) == "succeeded")
@@ -240,7 +242,7 @@ def test_a_claim_with_a_used_lease(start: Start, controller: Controller, store: 
 def test_a_restart_after_a_crash(live_server: LiveServer, token: str, tmp_path: Path) -> None:
     """The worker runs as its owner runs it, from a shell's background job, which ignores SIGINT."""
     job = submit("wait")
-    args = ["--controller", live_server.url, "--repository", "Owner/Repo", "--on-host"]
+    args = ["--controller", live_server.url, "--on-host"]
     args += ["--directory", str(tmp_path / "state"), "--repoutils", " ".join(FAKE)]
     code = "import signal; signal.signal(signal.SIGINT, signal.SIG_IGN); "
     code += "from swactory.cli import main; raise SystemExit(main())"
@@ -268,12 +270,12 @@ def test_a_restart_after_a_crash(live_server: LiveServer, token: str, tmp_path: 
 @pytest.mark.parametrize("model", ["wait", "stubborn"])
 def test_resuming_stops_what_was_left_running(controller: Controller, store: Store, model: str) -> None:
     job = submit(model)
-    claimed = controller.claim(lease := store.next_lease(), ["owner/repo"])
+    claimed = controller.claim(lease := store.next_lease())
     assert claimed is not None
     store.add_job(job.pk, lease)
-    settings = Settings(FAKE, REPOSITORIES, isolate=True, timing=FAST._replace(interrupt=0.5))
+    settings = Settings(FAKE, isolate=True, timing=FAST._replace(interrupt=0.5))
     seen: list[str] = []
-    left = process.Command(process.build_command(FAKE, claimed, repositories=REPOSITORIES, isolate=True), seen.append)
+    left = process.Command(process.build_command(FAKE, claimed, isolate=True), seen.append)
     wait_for(lambda: len(seen) == (2 if model == "stubborn" else 1))
     store.set_process(job.pk, left.identity)
     Runner(controller, store, settings, Stop(), store.jobs()[0]).resume()
@@ -285,9 +287,9 @@ def test_resuming_stops_what_was_left_running(controller: Controller, store: Sto
 def test_resuming_a_job_that_never_started(controller: Controller, store: Store) -> None:
     job = submit()
     lease = store.next_lease()
-    assert controller.claim(lease, ["owner/repo"])
+    assert controller.claim(lease)
     store.add_job(job.pk, lease)
-    settings = Settings(FAKE, REPOSITORIES, isolate=True, timing=FAST)
+    settings = Settings(FAKE, isolate=True, timing=FAST)
     Runner(controller, store, settings, Stop(), store.jobs()[0]).resume()
     assert status(job) == "failed"
     assert log(job) == ["swactory: The worker restarted, which ended this job."]
@@ -296,13 +298,14 @@ def test_resuming_a_job_that_never_started(controller: Controller, store: Store)
 def test_a_job_that_the_worker_refuses(controller: Controller, store: Store) -> None:
     job = submit()
     lease = store.next_lease()
-    claimed = controller.claim(lease, ["owner/repo"])
+    claimed = controller.claim(lease)
     assert claimed is not None
     store.add_job(job.pk, lease)
-    settings = Settings(FAKE, frozenset({"owner/other"}), isolate=True, timing=FAST)
-    Runner(controller, store, settings, Stop(), StoredJob(job.pk, lease, None, ended=False)).run(claimed)
+    settings = Settings(FAKE, isolate=True, timing=FAST)
+    changed = {**claimed, "command": "tidy"}
+    Runner(controller, store, settings, Stop(), StoredJob(job.pk, lease, None, ended=False)).run(changed)
     assert status(job) == "failed"
-    assert log(job) == ["swactory: This worker doesn't allow owner/repo."]
+    assert log(job) == ["swactory: This worker doesn't run tidy."]
 
 
 def test_a_worker_that_fails_stops_the_command(
@@ -310,10 +313,10 @@ def test_a_worker_that_fails_stops_the_command(
 ) -> None:
     job = submit("wait")
     lease = store.next_lease()
-    claimed = controller.claim(lease, ["owner/repo"])
+    claimed = controller.claim(lease)
     assert claimed is not None
     store.add_job(job.pk, lease)
-    runner = Runner(controller, store, Settings(FAKE, REPOSITORIES, isolate=True, timing=FAST), Stop(), store.jobs()[0])
+    runner = Runner(controller, store, Settings(FAKE, isolate=True, timing=FAST), Stop(), store.jobs()[0])
 
     def fail(job_id: int) -> None:
         raise OSError("No space left on device")
@@ -355,7 +358,7 @@ def job_fields(**fields: Any) -> dict[str, Any]:
     ],
 )
 def test_build_command(fields: dict[str, Any], isolate: bool, expected: list[str]) -> None:
-    args = process.build_command(["repoutils"], job_fields(**fields), repositories=REPOSITORIES, isolate=isolate)
+    args = process.build_command(["repoutils"], job_fields(**fields), isolate=isolate)
     assert args == ["repoutils", *expected]
 
 
@@ -366,12 +369,11 @@ def test_build_command(fields: dict[str, Any], isolate: bool, expected: list[str
         {"command": "review-pr"},
         {"url": "--help"},
         {"url": PULL},
-        {"url": "https://github.com/owner/other/issues/7"},
     ],
 )
 def test_build_command_refuses(fields: dict[str, Any]) -> None:
     with pytest.raises(process.JobError):
-        process.build_command(["repoutils"], job_fields(**fields), repositories=REPOSITORIES, isolate=True)
+        process.build_command(["repoutils"], job_fields(**fields), isolate=True)
 
 
 def test_start_time(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,36 +1,156 @@
 """Takes the screenshots that CI posts to pull requests, into the screenshots directory.
 
-A placeholder that takes no real screenshot yet: it saves one blank image, so
-that CI's screenshots job has a PNG to upload. Replace it with code that starts
-the app and saves PNG files of it with Playwright (the screenshots dependency
-group). CI gives the commit that the screenshots are of in SCREENSHOTS_COMMIT_ID.
+It runs the development server with a database of made-up jobs, and saves PNG
+files of its pages with Playwright (the screenshots dependency group).
 """
 
 import os
-import struct
+import socket
+import subprocess
 import sys
-import zlib
+import tempfile
+import time
+from datetime import timedelta
 from pathlib import Path
 
+import django
+from django.core.management import call_command
+from playwright.sync_api import Page, sync_playwright
+
 DIRECTORY = Path("screenshots")
+PASSWORD = "only for the screenshots"
+
+LOG = """\
+Fetching owner/website#41...
+Running the agent in a microVM...
+[agent] Read src/website/export.py
+[agent] Bash: rg --line-number "content-disposition" src tests
+[agent] Safari ignores the download when the header has no filename, so set one.
+[agent] Edit src/website/export.py
+[agent] Bash: uv run pytest -q tests/test_export.py
+[agent] 14 passed in 0.82s
+"""
 
 
-def _chunk(kind: bytes, data: bytes) -> bytes:
-    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+def add_jobs() -> tuple[int, int]:
+    """Make the jobs, and return the running one's ID and the finished one's."""
+    # Imported here, as Django must be set up first.
+    from django.contrib.auth.models import User  # noqa: PLC0415
+    from django.utils import timezone  # noqa: PLC0415
+
+    from swactory.core import jobs  # noqa: PLC0415
+    from swactory.core.models import Job, Portfolio, PortfolioRepository, Worker  # noqa: PLC0415
+
+    user = User.objects.create_superuser("simon", password=PASSWORD)
+    now = timezone.now()
+    contents = {"Shop": ["owner/website", "owner/tools", "partner/payments"], "Side projects": ["simon/garden"]}
+    for name, repositories in contents.items():
+        portfolio = Portfolio.objects.create(name=name)
+        for repository in repositories:
+            PortfolioRepository.objects.create(portfolio=portfolio, name=repository)
+    mac = Worker.objects.create(name="mac-mini", last_seen_at=now)
+    linux = Worker.objects.create(name="linux-box", last_seen_at=now)
+    Worker.objects.create(name="old-laptop", last_seen_at=now - timedelta(days=9), enabled=False)
+
+    def submit(command: str, target: str, harness: str = "claude", **options: str | bool) -> Job:
+        url = f"https://github.com/owner/{target}"
+        return jobs.submit(command=command, url=url, harness=harness, requested_by=user, **options)
+
+    def run(worker: Worker, log: str, minutes: int, ending: jobs.Ending | None = None) -> Job:
+        """Run the job that was just submitted."""
+        lease = f"lease {Job.objects.count()}"
+        job = jobs.claim(worker, lease)
+        assert job is not None
+        start = now - timedelta(minutes=minutes)
+        lines = [jobs.Line(i, start + timedelta(seconds=7 * i), text) for i, text in enumerate(log.splitlines())]
+        jobs.update(job.pk, worker, lease, lines, ending)
+        times = {"created_at": start, "started_at": start}
+        if ending is not None:
+            times["finished_at"] = start + timedelta(minutes=9, seconds=41)
+        Job.objects.filter(pk=job.pk).update(**times)
+        return job
+
+    submit("plan-issue", "website/issues/41", "codex", effort="high")
+    result = "Posted plan to https://github.com/owner/website/issues/41#issuecomment-1\n\nCost: $0.42"
+    finished = run(linux, LOG, 58, jobs.Ending(0, result))
+    submit("review-pr", "tools/pull/12", "agy")
+    run(mac, LOG, 31, jobs.Ending(1, ""))
+    submit("implement-issue", "website/issues/41", plan=True, review=True)
+    running = run(mac, LOG, 4)
+    submit("plan-issue", "tools/issues/13")
+    jobs.cancel(run(linux, LOG, 2).pk)
+    submit("review-pr", "website/pull/42", "codex")
+    return running.pk, finished.pk
 
 
-def blank_png(width: int, height: int) -> bytes:
-    """A white PNG image of that size."""
-    header = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
-    rows = b"".join(b"\x00" + b"\xff" * width for _ in range(height))
-    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", header) + _chunk(b"IDAT", zlib.compress(rows)) + _chunk(b"IEND", b"")
+def take(page: Page, url: str, running: int, finished: int) -> None:
+    def save(name: str) -> None:
+        page.screenshot(path=DIRECTORY / f"{name}.png", full_page=True)
+
+    page.goto(f"{url}/login/")
+    save("1-login")
+    page.fill("[name=username]", "simon")
+    page.fill("[name=password]", PASSWORD)
+    page.click("main button")
+    page.wait_for_url(f"{url}/")
+    save("2-jobs")
+    page.goto(f"{url}/jobs/new/")
+    save("3-new-job")
+    page.goto(f"{url}/jobs/{running}/")
+    save("4-running-job")
+    page.emulate_media(color_scheme="dark")
+    page.goto(f"{url}/jobs/{finished}/")
+    save("5-finished-job-dark")
+    page.emulate_media(color_scheme="light")
+    page.goto(f"{url}/workers/")
+    save("6-workers")
+    page.goto(f"{url}/portfolios/")
+    save("7-portfolios")
+    page.get_by_label("Edit Shop").click()
+    save("8-edit-portfolio")
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(f"{url}/jobs/{running}/")
+    save("9-running-job-phone")
+
+
+def wait_for_server(port: int) -> None:
+    for _ in range(100):
+        with socket.socket() as client:
+            if client.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.1)
+    raise TimeoutError("The server didn't start.")
 
 
 def main() -> int:
-    commit = os.environ.get("SCREENSHOTS_COMMIT_ID", "unknown")
     DIRECTORY.mkdir(exist_ok=True)
-    (DIRECTORY / "placeholder.png").write_bytes(blank_png(320, 200))
-    print(f"Saved a placeholder screenshot (commit {commit}).", file=sys.stderr)
+    with tempfile.TemporaryDirectory() as directory:
+        os.environ.update(
+            DJANGO_SETTINGS_MODULE="swactory.settings",
+            DJANGO_SECRET_KEY="only for the screenshots",
+            DJANGO_DEBUG="true",
+            DJANGO_DATABASE=f"{directory}/db.sqlite3",
+        )
+        django.setup()
+        call_command("migrate", verbosity=0)
+        running, finished = add_jobs()
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        args = [sys.executable, "manage.py", "runserver", "--noreload", f"127.0.0.1:{port}"]
+        with subprocess.Popen(args, stderr=subprocess.DEVNULL) as server:
+            try:
+                wait_for_server(port)
+                with sync_playwright() as playwright:
+                    browser = playwright.chromium.launch()
+                    page = browser.new_page(
+                        viewport={"width": 1200, "height": 800}, device_scale_factor=2, timezone_id="UTC"
+                    )
+                    take(page, f"http://127.0.0.1:{port}", running, finished)
+                    browser.close()
+            finally:
+                server.terminate()
+    print(f"Saved the screenshots in {DIRECTORY}.", file=sys.stderr)
     return 0
 
 

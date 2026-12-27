@@ -3,7 +3,6 @@
 import argparse
 import logging
 import os
-import re
 import shlex
 import shutil
 import signal
@@ -21,7 +20,6 @@ from swactory.worker.store import InUseError, Store, StoredJob
 
 logger = logging.getLogger(__name__)
 
-_REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9._-]+")
 _LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
 
@@ -65,7 +63,7 @@ def _claim(
     """Claim a job and start it, if there is one."""
     lease = store.next_lease()
     try:
-        job = controller.claim(lease, sorted(settings.repositories))
+        job = controller.claim(lease)
     except RefusedError as e:
         logger.error("The controller refused a claim: %s", e)
         store.drop_lease()
@@ -84,12 +82,6 @@ def _claim(
     store.add_job(job_id, lease)
     runner = Runner(controller, store, settings, stop, StoredJob(job_id, lease, None, ended=False))
     threads.start(f"job {job_id}", lambda: runner.run(job))
-
-
-def _repository(value: str) -> str:
-    if not _REPOSITORY.fullmatch(value):
-        raise argparse.ArgumentTypeError(f"{value!r} isn't a repository, such as owner/name")
-    return value.lower()
 
 
 def _slots(value: str) -> int:
@@ -111,15 +103,6 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--controller", metavar="URL", required=True, help="the controller's URL")
     parser.add_argument("--token-file", metavar="FILE", type=Path, help="a file that holds the worker's token")
-    parser.add_argument(
-        "--repository",
-        metavar="OWNER/NAME",
-        dest="repositories",
-        action="append",
-        type=_repository,
-        required=True,
-        help="a repository to run jobs for (repeat it for more)",
-    )
     where = parser.add_mutually_exclusive_group(required=True)
     where.add_argument("--isolate", action="store_true", help="run agents in microVMs, with repoutils' --isolate")
     where.add_argument("--on-host", action="store_true", help="run agents on this machine, with its credentials")
@@ -184,7 +167,7 @@ def main(argv: list[str]) -> int:
     except (InUseError, OSError) as e:
         logger.error("%s", e)
         return 1
-    settings = Settings(args.repoutils, frozenset(args.repositories), args.isolate)
+    settings = Settings(args.repoutils, args.isolate)
     try:
         work(controller, store, settings, stop, args.jobs)
     finally:

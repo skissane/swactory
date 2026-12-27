@@ -13,6 +13,9 @@ from swactory import protocol
 from swactory.core import jobs, worker_tokens
 from swactory.core.models import Job, Worker
 
+# So that they can submit jobs for owner/repo.
+pytestmark = pytest.mark.usefixtures("portfolio")
+
 LEASE = "x" * protocol.MIN_LEASE_LENGTH
 TIME = "2026-12-27T12:00:00+11:00"
 
@@ -57,7 +60,7 @@ def submit(**fields: Any) -> Job:
 def job(post: Post) -> Job:
     """A job that the worker is running."""
     job = submit()
-    assert post("claim", {"lease": LEASE, "repositories": ["owner/repo"]}).status_code == 200
+    assert post("claim", {"lease": LEASE}).status_code == 200
     return job
 
 
@@ -91,7 +94,7 @@ def test_a_token_works_only_for_the_workers_api(worker: Worker, client: Client) 
 
 
 def test_claim(post: Post) -> None:
-    body = {"lease": LEASE, "repositories": ["owner/repo"]}
+    body = {"lease": LEASE}
     assert json.loads(post("claim", body).content) == {"job": None}
     job = submit(command="implement-issue", model="opus", effort="high", plan=True)
     expected = {
@@ -134,13 +137,13 @@ def test_a_wrong_lease_or_worker(post: Post, job: Job) -> None:
 def test_a_lease_works_for_one_job(post: Post, job: Job) -> None:
     post(f"jobs/{job.pk}/update", {"lease": LEASE, "ending": {"exit_code": 0, "result": ""}})
     submit()
-    assert post("claim", {"lease": LEASE, "repositories": ["owner/repo"]}).status_code == 409
+    assert post("claim", {"lease": LEASE}).status_code == 409
 
 
 def test_a_disabled_worker_can_finish_its_job(post: Post, job: Job) -> None:
     Worker.objects.update(enabled=False)
     submit()
-    body = {"lease": LEASE.upper(), "repositories": ["owner/repo"]}
+    body = {"lease": LEASE.upper()}
     assert json.loads(post("claim", body).content) == {"job": None}
     ending = {"exit_code": 0, "result": ""}
     response = post(f"jobs/{job.pk}/update", {"lease": LEASE, "ending": ending})

@@ -1,0 +1,227 @@
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from django.contrib.auth.models import User
+from django.test import Client
+from django.utils import timezone
+
+from swactory.core import jobs, views
+from swactory.core.models import Job, Worker
+
+# So that they can submit jobs for owner/repo.
+pytestmark = pytest.mark.usefixtures("portfolio")
+
+ISSUE = "https://github.com/owner/repo/issues/7"
+TIME = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _log_in(client: Client, user: User) -> None:
+    client.force_login(user)
+
+
+@pytest.fixture
+def worker(db: None) -> Worker:
+    return Worker.objects.create(name="mac", last_seen_at=timezone.now())
+
+
+def submit(**fields: Any) -> Job:
+    return jobs.submit(**{"command": "plan-issue", "url": ISSUE, "harness": "claude", "requested_by": None, **fields})
+
+
+def start(worker: Worker) -> Job:
+    submit()
+    job = jobs.claim(worker, "a lease")
+    assert job is not None
+    return job
+
+
+def report(job: Job, texts: list[str], first: int = 0, ending: jobs.Ending | None = None) -> None:
+    assert job.worker is not None
+    lines = [jobs.Line(number, TIME, text) for number, text in enumerate(texts, first)]
+    jobs.update(job.pk, job.worker, job.lease, lines, ending)
+
+
+def page(client: Client, path: str) -> str:
+    response = client.get(path)
+    assert response.status_code == 200
+    return response.content.decode()
+
+
+def log(html: str) -> list[str]:
+    return re.findall(r"<span>(.*?)</span></div>", html)
+
+
+def next_update(html: str) -> str | None:
+    """Where a job's page, or an update to it, asks for the next update."""
+    match = re.search(r'hx-get="([^"]+)"', html)
+    return match[1] if match else None
+
+
+def test_submitting_a_job(client: Client, user: User) -> None:
+    assert "New job" in page(client, "/jobs/new/")
+    fields = {"command": "implement-issue", "url": f"{ISSUE}/", "harness": "codex", "effort": "high", "plan": "on"}
+    response = client.post("/jobs/new/", fields)
+    job = Job.objects.get()
+    assert response["Location"] == f"/jobs/{job.pk}/"
+    assert (job.command, job.url, job.harness, job.effort) == ("implement-issue", ISSUE, "codex", "high")
+    assert (job.plan, job.review, job.requested_by) == (True, False, user)
+    html = page(client, f"/jobs/{job.pk}/")
+    assert "waiting for a free worker" in html
+    assert f'href="{ISSUE}"' in html
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"command": "review-pr"}, "Enter a pull request&#x27;s URL"),
+        ({"url": "https://example.com/"}, "Enter an issue&#x27;s URL"),
+        ({"url": "https://github.com/a/b/issues/1"}, "a/b isn&#x27;t in a portfolio"),
+        ({"url": ""}, "This field is required"),
+        ({"model": "--on-host"}, "Enter a model&#x27;s name"),
+        ({"plan": "on"}, "Only implement-issue takes this option"),
+    ],
+)
+def test_a_bad_submission(client: Client, fields: dict[str, str], message: str) -> None:
+    response = client.post("/jobs/new/", {"command": "plan-issue", "url": ISSUE, "harness": "agy", **fields})
+    assert response.status_code == 200
+    assert message in response.content.decode()
+    assert not Job.objects.exists()
+
+
+def test_the_list_of_jobs(client: Client, worker: Worker, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "There are no jobs yet" in page(client, "/")
+    first = start(worker)
+    submit()
+    html = page(client, "/")
+    assert "status-running" in html
+    assert "status-queued" in html
+    assert "owner/repo#7" in html
+    assert "<td>mac</td>" in html
+    monkeypatch.setattr(views, "JOBS_PER_PAGE", 1)
+    assert "Older" in page(client, "/")
+    html = page(client, "/?page=2")
+    assert f'href="/jobs/{first.pk}/"' in html
+    assert "Newer" in html
+
+
+def test_following_a_job(client: Client, worker: Worker) -> None:
+    job = start(worker)
+    report(job, ["One", "Two"])
+    html = page(client, f"/jobs/{job.pk}/")
+    assert log(html) == ["One", "Two"]
+    path = next_update(html)
+    assert path == f"/jobs/{job.pk}/updates/running/2/"
+
+    # Nothing new, so neither the log nor the cancel button is sent again.
+    html = page(client, path)
+    assert "hx-swap-oob" not in html
+    assert next_update(html) == path
+
+    report(job, ["Three"], first=2)
+    html = page(client, path)
+    assert log(html) == ["Three"]
+    assert "job-result" not in html
+    path = next_update(html)
+    assert path == f"/jobs/{job.pk}/updates/running/3/"
+
+    report(job, ["Four"], first=3, ending=jobs.Ending(0, "See https://github.com/owner/repo/pull/9"))
+    html = page(client, path)
+    assert log(html) == ["Four"]
+    assert "status-succeeded" in html
+    assert 'href="https://github.com/owner/repo/pull/9"' in html
+    assert "Cancel job" not in html
+    assert next_update(html) is None
+    assert next_update(page(client, f"/jobs/{job.pk}/")) is None
+
+
+def test_a_long_log(client: Client, worker: Worker, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(views, "MAX_LOG_LINES", 2)
+    job = start(worker)
+    report(job, list("abcde"), ending=jobs.Ending(1, ""))
+    html = page(client, f"/jobs/{job.pk}/")
+    assert log(html) == ["d", "e"]
+    assert "partway through the log" in html
+    # A page that's behind catches up, though the job has ended.
+    seen = []
+    path: str | None = f"/jobs/{job.pk}/updates/running/0/"
+    while path is not None:
+        html = page(client, path)
+        seen.append(log(html))
+        path = next_update(html)
+    assert seen == [["a", "b"], ["c", "d"], ["e"]]
+
+
+def test_output_is_escaped(client: Client, worker: Worker) -> None:
+    job = start(worker)
+    report(job, ["<script>1</script>"], ending=jobs.Ending(0, "<b>2</b> javascript:3"))
+    for path in (f"/jobs/{job.pk}/", f"/jobs/{job.pk}/updates/running/0/"):
+        html = page(client, path)
+        assert "&lt;script&gt;1&lt;/script&gt;" in html
+        assert "&lt;b&gt;2&lt;/b&gt; javascript:3" in html
+
+
+def test_the_whole_log(client: Client, worker: Worker) -> None:
+    job = start(worker)
+    report(job, ["<One>", "Two"])
+    response = client.get(f"/jobs/{job.pk}/log/")
+    assert response["Content-Type"] == "text/plain; charset=utf-8"
+    assert response["X-Content-Type-Options"] == "nosniff"
+    assert response.content.decode() == "2026-01-02T03:04:05Z <One>\n2026-01-02T03:04:05Z Two\n"
+
+
+def test_cancelling(client: Client, worker: Worker) -> None:
+    job = start(worker)
+    assert "Cancel job" in page(client, f"/jobs/{job.pk}/")
+    assert client.get(f"/jobs/{job.pk}/cancel/").status_code == 405
+    assert client.post(f"/jobs/{job.pk}/cancel/")["Location"] == f"/jobs/{job.pk}/"
+    html = page(client, f"/jobs/{job.pk}/")
+    assert "Cancelling" in html
+    assert "Cancel job" not in html
+    # Someone else's page may still have the button.
+    assert client.post(f"/jobs/{job.pk}/cancel/").status_code == 302
+    report(job, [], ending=jobs.Ending(130, ""))
+    html = page(client, f"/jobs/{job.pk}/updates/cancelling/0/")
+    assert "status-cancelled" in html
+
+
+def test_a_lost_job(client: Client, worker: Worker) -> None:
+    job = start(worker)
+    Job.objects.filter(pk=job.pk).update(lease_expires_at=timezone.now() - timedelta(seconds=1))
+    html = page(client, f"/jobs/{job.pk}/updates/running/0/")
+    assert "The worker went quiet" in html
+    assert "Cancel job" in html
+    # It may come back.
+    assert next_update(html)
+    client.post(f"/jobs/{job.pk}/cancel/")
+    html = page(client, f"/jobs/{job.pk}/")
+    assert "will then be asked to stop it" in html
+    assert "Cancel job" not in html
+
+
+def test_the_list_of_workers(client: Client) -> None:
+    assert "There are no workers yet" in page(client, "/workers/")
+    busy = Worker.objects.create(name="mac", last_seen_at=timezone.now())
+    Worker.objects.create(name="new")
+    Worker.objects.create(name="old", last_seen_at=timezone.now() - timedelta(hours=1), enabled=False)
+    job = start(busy)
+    html = page(client, "/workers/")
+    assert html.count("Not connected") == 2
+    assert html.count("Connected") == 1
+    assert "Never" in html
+    assert "takes no new jobs" in html
+    assert f'<a href="/jobs/{job.pk}/">Job {job.pk}</a>' in html
+
+
+@pytest.mark.parametrize("path", ["", "log/", "updates/running/0/"])
+def test_a_missing_job(client: Client, path: str) -> None:
+    assert client.get(f"/jobs/1/{path}").status_code == 404
+
+
+def test_an_update_after_the_login_ends_reloads_the_page(client: Client) -> None:
+    client.logout()
+    response = client.get("/", headers={"HX-Request": "true"})
+    assert response.status_code == 204
+    assert response["HX-Refresh"] == "true"

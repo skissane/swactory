@@ -1,0 +1,7 @@
+{% include "core/_job_status.html" %}
+{% if has_new_status %}
+    <div id="job-result" hx-swap-oob="true">{% include "core/_job_result.html" %}</div>
+{% endif %}
+{% if lines %}
+    <div hx-swap-oob="beforeend:#log">{% include "core/_log_lines.html" %}</div>
+{% endif %}

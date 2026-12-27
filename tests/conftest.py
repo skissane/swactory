@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 
 import pytest
+from django.apps import apps
 from django.conf import settings
 from django.contrib.auth.models import User
 from django.db import connection
@@ -30,3 +31,11 @@ def django_db_modify_db_settings(tmp_path_factory: pytest.TempPathFactory) -> No
 @pytest.fixture
 def user(db: None) -> User:
     return User.objects.create_user("simon", password="a password only for the tests")
+
+
+@pytest.fixture
+def portfolio(db: None) -> None:
+    """A portfolio that has owner/repo, so that tests can submit jobs for it."""
+    # The models can't be imported at the top, as pytest loads this file before it sets Django up.
+    portfolio = apps.get_model("core", "Portfolio").objects.create(name="Mine")
+    portfolio.repositories.create(name="owner/repo")

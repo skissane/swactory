@@ -15,8 +15,6 @@ MAX_LINE_LENGTH = 4_000
 MAX_RESULT_LENGTH = 200_000
 # The most log lines in one request.
 MAX_LINES = 500
-# The most repositories a worker can ask for jobs from.
-MAX_REPOSITORIES = 1_000
 # A lease is a random secret that a worker makes up for each claim.
 MIN_LEASE_LENGTH = 32
 MAX_LEASE_LENGTH = 64

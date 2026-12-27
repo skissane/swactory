@@ -57,9 +57,9 @@ class Controller:
         """The name that the controller knows this worker by."""
         return str(self._post("heartbeat", {})["name"])
 
-    def claim(self, lease: str, repositories: Sequence[str]) -> dict[str, Any] | None:
+    def claim(self, lease: str) -> dict[str, Any] | None:
         """A job to run, if there is one."""
-        job: dict[str, Any] | None = self._post("claim", {"lease": lease, "repositories": list(repositories)})["job"]
+        job: dict[str, Any] | None = self._post("claim", {"lease": lease})["job"]
         return job
 
     def update(self, job_id: int, lease: str, lines: Sequence[Line], ending: Ending | None) -> bool:

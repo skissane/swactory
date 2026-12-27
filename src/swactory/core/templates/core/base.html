@@ -1,20 +1,46 @@
+{% load static %}
 <!DOCTYPE html>
 <html lang="en">
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="description" content="swactory">
-        <title>{% block title %}swactory{% endblock title %}</title>
+        <meta name="htmx-config"
+              content='{"allowEval": false, "allowScriptTags": false, "historyCacheSize": 0}'>
+        <title>
+            {% block title %}
+                swactory
+            {% endblock title %}
+        </title>
+        <link rel="stylesheet" href="{% static 'core/app.css' %}">
+        <script src="{% static 'core/vendor/htmx.min.js' %}" defer></script>
+        <script src="{% static 'core/app.js' %}" defer></script>
     </head>
     <body>
-        {% if user.is_authenticated %}
-            <form method="post" action="{% url 'logout' %}">
-                {% csrf_token %}
-                {{ user.get_username }}
-                <button type="submit">Log out</button>
-            </form>
-        {% endif %}
-        {% block content %}
-        {% endblock content %}
+        <header class="site-header">
+            <a class="brand" href="{% url 'index' %}">swactory</a>
+            {% if user.is_authenticated %}
+                {% with name=request.resolver_match.url_name %}
+                    <nav aria-label="Main">
+                        <a href="{% url 'index' %}"
+                           {% if name == "index" %}aria-current="page"{% endif %}>Jobs</a>
+                        <a href="{% url 'portfolios' %}"
+                           {% if name == "portfolios" %}aria-current="page"{% endif %}>Portfolios</a>
+                        <a href="{% url 'workers' %}"
+                           {% if name == "workers" %}aria-current="page"{% endif %}>Workers</a>
+                        {% if user.is_staff %}<a href="{% url 'admin:index' %}">Admin</a>{% endif %}
+                    </nav>
+                {% endwith %}
+                <form method="post" action="{% url 'logout' %}">
+                    {% csrf_token %}
+                    <span class="muted">{{ user.get_username }}</span>
+                    <button type="submit">Log out</button>
+                </form>
+            {% endif %}
+        </header>
+        <main>
+            {% block content %}
+            {% endblock content %}
+        </main>
     </body>
 </html>

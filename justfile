@@ -23,6 +23,21 @@ lock-check:
 sync:
     uv sync --group dev
 
+# Run the development server (DEBUG on, database and secret key in the current directory), making an admin user the first time
+run *args:
+    DJANGO_DEBUG=true uv run python manage.py migrate --noinput
+    DJANGO_DEBUG=true uv run python manage.py ensure_superuser
+    DJANGO_DEBUG=true uv run python manage.py runserver {{ args }}
+
+# Run a worker for the development server, which `just run` starts (add --on-host to run agents on this machine, not in microVMs)
+[positional-arguments]
+run-worker *args='--isolate':
+    #!/usr/bin/env bash
+    set -euo pipefail
+    SWACTORY_WORKER_TOKEN="$(DJANGO_DEBUG=true uv run python manage.py worker_token development --verbosity 0)"
+    export SWACTORY_WORKER_TOKEN
+    exec uv run swactory worker --controller http://127.0.0.1:8000 --directory .worker "${@:---isolate}"
+
 # Run the test suite
 test:
     uv run --group dev pytest -q

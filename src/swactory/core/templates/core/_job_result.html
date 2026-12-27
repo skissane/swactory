@@ -1,0 +1,12 @@
+{% if job.can_cancel %}
+    <form method="post" action="{% url 'cancel' job.pk %}">
+        {% csrf_token %}
+        <p class="note">
+            <button type="submit" class="danger">Cancel job</button>
+        </p>
+    </form>
+{% endif %}
+{% if job.result %}
+    <h2>Result</h2>
+    <pre class="result">{{ job.result|urlize }}</pre>
+{% endif %}

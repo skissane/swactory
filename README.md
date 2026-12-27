@@ -14,15 +14,30 @@ The project uses [uv](https://docs.astral.sh/uv/) and [just](https://just.system
 
 `just check` and `just fix` need `gh`, logged in, with the [gh-actions-lock](https://github.com/github/gh-actions-lock) extension.
 
-To run the development server, first creating the database and a user to log in as:
+Start the development server and open <http://127.0.0.1:8000/>:
 
 ```sh
-export DJANGO_DEBUG=true DJANGO_SECRET_KEY=dev
-uv run python manage.py migrate
-uv run python manage.py createsuperuser
-uv run python manage.py runserver
+just run
 ```
 
+The first run makes a database and an `admin` user and prints that user's password.
+Then start a worker in another terminal:
+
+```sh
+just run-worker
+```
+
+Its agents run in microVMs, or on this machine, with its credentials, if you add `--on-host`.
+Both keep their files in the current directory, where Git ignores them.
+
+### How it works
+
+A portfolio is a named collection of related GitHub repositories, which can belong to different organisations.
+Any worker can run jobs for the repositories in any portfolio, and nobody can submit a job for another repository.
+Only staff can change portfolios.
+
+The home page lists the jobs, and links to the form that submits one.
+A job's page follows its log while it runs, and can cancel it.
 Every page needs a login, except the login page itself and `/api/health`.
 
 A worker calls the API under `/api/worker/` with its own token, which you make in the admin, or with this command:
@@ -31,12 +46,13 @@ A worker calls the API under `/api/worker/` with its own token, which you make i
 uv run python manage.py worker_token my-worker
 ```
 
-The token is shown only once, and running the command again replaces it, or with `--revoke` takes it away.
+The token is shown only once.
+Running the command again replaces it, and `--revoke` takes it away.
 
-To run a worker, put the token in a file that only you can read, and name each repository that it may run jobs for:
+To run a worker without `just`, put the token in a file that only you can read:
 
 ```sh
-uv run swactory worker --controller http://127.0.0.1:8000 --token-file worker-token --repository owner/name --isolate
+uv run swactory worker --controller http://127.0.0.1:8000 --token-file worker-token --isolate
 ```
 
 It needs `repoutils` on its `PATH`, or a command for it in `--repoutils`.
@@ -47,6 +63,7 @@ The worker keeps what it hasn't sent in its own SQLite database, so it loses not
 Ctrl-C stops its jobs, reports them as failed, and then stops the worker.
 
 In production, gunicorn serves `swactory.wsgi`, with `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS` set.
+`swactory collectstatic` first gathers the static files that it serves.
 
 [AGENTS.md](AGENTS.md) gives the conventions that every change follows.
 
