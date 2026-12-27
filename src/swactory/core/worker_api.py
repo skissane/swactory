@@ -65,10 +65,6 @@ class WorkerOut(Schema):
 
 class ClaimIn(Schema):
     lease: Lease
-    repositories: list[Annotated[str, Field(max_length=200)]] = Field(
-        max_length=protocol.MAX_REPOSITORIES,
-        description="The repositories that the worker allows, as owner/name in any case.",
-    )
 
 
 class JobOut(Schema):
@@ -118,12 +114,12 @@ def heartbeat(request: WorkerRequest) -> Worker:
 
 @router.post("/claim", response=ClaimOut)
 def claim(request: WorkerRequest, body: ClaimIn) -> dict[str, Job | None]:
-    """Take the oldest queued job for one of the worker's repositories.
+    """Take the oldest queued job for a repository in a portfolio.
 
     Claiming again with the same lease gives the same job.
     """
     try:
-        return {"job": jobs.claim(request.auth, body.repositories, body.lease)}
+        return {"job": jobs.claim(request.auth, body.lease)}
     except jobs.LeaseError as e:
         raise HttpError(409, str(e)) from e
 

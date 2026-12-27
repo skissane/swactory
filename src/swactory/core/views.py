@@ -4,6 +4,7 @@ from contextlib import suppress
 from typing import Any
 
 from django.contrib.auth.models import User
+from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
 from django.db.models import Prefetch
 from django.http import HttpRequest, HttpResponse
@@ -11,8 +12,8 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST, require_safe
 
 from swactory.core import jobs
-from swactory.core.forms import JobForm
-from swactory.core.models import Job, LogLine, Worker
+from swactory.core.forms import JobForm, PortfolioForm
+from swactory.core.models import Job, LogLine, Portfolio, Worker
 
 JOBS_PER_PAGE = 50
 # The most log lines in a job's page, which starts with the last ones, and in each update to it.
@@ -37,7 +38,7 @@ def new_job(request: HttpRequest) -> HttpResponse:
         assert isinstance(request.user, User)
         if (job := form.submit(request.user)) is not None:
             return redirect("job", job.pk)
-    return render(request, "core/new_job.html", {"form": form})
+    return render(request, "core/new_job.html", {"form": form, "has_portfolio": Portfolio.objects.exists()})
 
 
 def _job_context(job: Job, lines: list[LogLine], start: int, *, is_behind: bool) -> dict[str, Any]:
@@ -100,3 +101,34 @@ def workers(request: HttpRequest) -> HttpResponse:
     running = Job.objects.filter(status__in=[Job.Status.RUNNING, Job.Status.CANCELLING]).defer("result")
     found = Worker.objects.prefetch_related(Prefetch("jobs", queryset=running, to_attr="running"))
     return render(request, "core/workers.html", {"workers": found})
+
+
+@require_safe
+def portfolios(request: HttpRequest) -> HttpResponse:
+    """The list of portfolios, with their repositories."""
+    return render(request, "core/portfolios.html", {"portfolios": Portfolio.objects.prefetch_related("repositories")})
+
+
+def _check_staff(request: HttpRequest) -> None:
+    """Refuse anyone but staff, as a portfolio decides which repositories agents work on."""
+    if not (isinstance(request.user, User) and request.user.is_staff):
+        raise PermissionDenied
+
+
+def edit_portfolio(request: HttpRequest, portfolio_id: int | None = None) -> HttpResponse:
+    """The form that adds a portfolio, or changes one."""
+    _check_staff(request)
+    portfolio = get_object_or_404(Portfolio, pk=portfolio_id) if portfolio_id is not None else None
+    form = PortfolioForm(request.POST or None, instance=portfolio, label_suffix="")
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        return redirect("portfolios")
+    return render(request, "core/edit_portfolio.html", {"form": form, "portfolio": portfolio})
+
+
+@require_POST
+def delete_portfolio(request: HttpRequest, portfolio_id: int) -> HttpResponse:
+    """Delete a portfolio, though not the jobs for its repositories."""
+    _check_staff(request)
+    get_object_or_404(Portfolio, pk=portfolio_id).delete()
+    return redirect("portfolios")

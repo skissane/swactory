@@ -6,7 +6,7 @@ between the read and the write.
 """
 
 import secrets
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -15,7 +15,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from swactory.core.models import Job, LogLine, Worker
+from swactory.core.models import Job, LogLine, PortfolioRepository, Worker
 from swactory.protocol import LEASE_DURATION, Target, parse_target
 
 _Status = Job.Status
@@ -87,6 +87,8 @@ def submit(
         requested_by=requested_by,
     )
     job.full_clean()
+    if not job.is_in_portfolio:
+        raise ValidationError({"url": f"{job.repository} isn't in a portfolio, so add it to one first."})
     job.save()
     return job
 
@@ -102,13 +104,14 @@ def _change(job: Job, status: Job.Status, **fields: Any) -> Job:
     return job
 
 
-def claim(worker: Worker, repositories: Collection[str], lease: str) -> Job | None:
-    """Give worker the oldest queued job for one of repositories, if there is one and the worker is enabled.
+def claim(worker: Worker, lease: str) -> Job | None:
+    """Give worker the oldest queued job, if there is one and the worker is enabled.
+
+    It passes over a job whose repository has left every portfolio since someone submitted it.
 
     The worker makes up lease, a new secret for each claim. If it never gets
     the answer, it claims again with the same lease, and gets the same job.
     """
-    names = [name.lower() for name in repositories]
     with transaction.atomic():
         if (earlier := Job.objects.filter(worker=worker, lease=lease).first()) is not None:
             if earlier.status not in _ACTIVE:
@@ -116,7 +119,8 @@ def claim(worker: Worker, repositories: Collection[str], lease: str) -> Job | No
             return earlier
         if not Worker.objects.filter(pk=worker.pk, enabled=True).exists():
             return None
-        job = Job.objects.filter(status=_Status.QUEUED, repository__in=names).order_by("pk").first()
+        allowed = PortfolioRepository.objects.values("name")
+        job = Job.objects.filter(status=_Status.QUEUED, repository__in=allowed).order_by("pk").first()
         if job is None:
             return None
         now = timezone.now()

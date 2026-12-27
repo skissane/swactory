@@ -1,0 +1,28 @@
+{% extends "core/base.html" %}
+{% block title %}{{ portfolio|default:"New portfolio" }} - swactory{% endblock title %}
+{% block content %}
+    <div class="title">
+        <h1>
+            {% if portfolio %}
+                Edit portfolio
+            {% else %}
+                New portfolio
+            {% endif %}
+        </h1>
+    </div>
+    <form class="form" method="post">
+        {% csrf_token %}
+        {{ form.as_div }}
+        <button type="submit" class="primary">Save portfolio</button>
+    </form>
+    {% if portfolio %}
+        <details class="note">
+            <summary>Delete this portfolio</summary>
+            <p>Its finished jobs stay. A queued job waits until its repository is in a portfolio again.</p>
+            <form method="post" action="{% url 'delete_portfolio' portfolio.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="danger">Delete portfolio</button>
+            </form>
+        </details>
+    {% endif %}
+{% endblock content %}

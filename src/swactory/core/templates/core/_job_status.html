@@ -62,8 +62,10 @@
             </dd>
         </div>
     </dl>
-    {% if job.status == "queued" %}
-        <p class="note muted">It's waiting for a free worker that allows {{ job.repository }}.</p>
+    {% if job.status == "queued" and job.is_in_portfolio %}
+        <p class="note muted">It's waiting for a free worker.</p>
+    {% elif job.status == "queued" %}
+        <p class="note muted">No worker will take it, as {{ job.repository }} is no longer in a portfolio.</p>
     {% elif job.status == "cancelling" %}
         <p class="note muted">It's waiting for the worker to confirm that the command has stopped.</p>
     {% elif job.status == "lost" %}

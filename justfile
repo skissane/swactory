@@ -29,16 +29,14 @@ run *args:
     DJANGO_DEBUG=true uv run python manage.py ensure_superuser
     DJANGO_DEBUG=true uv run python manage.py runserver {{ args }}
 
-# Run a worker for the development server, which `just run` starts, that runs jobs for repository (owner/name)
+# Run a worker for the development server, which `just run` starts (add --on-host to run agents on this machine, not in microVMs)
 [positional-arguments]
-run-worker repository *args='--isolate':
+run-worker *args='--isolate':
     #!/usr/bin/env bash
     set -euo pipefail
-    shift
     SWACTORY_WORKER_TOKEN="$(DJANGO_DEBUG=true uv run python manage.py worker_token development --verbosity 0)"
     export SWACTORY_WORKER_TOKEN
-    exec uv run swactory worker --controller http://127.0.0.1:8000 --directory .worker \
-        --repository {{ quote(repository) }} "${@:---isolate}"
+    exec uv run swactory worker --controller http://127.0.0.1:8000 --directory .worker "${@:---isolate}"
 
 # Run the test suite
 test:

@@ -10,6 +10,9 @@ from django.utils import timezone
 from swactory.core import jobs, views
 from swactory.core.models import Job, Worker
 
+# So that they can submit jobs for owner/repo.
+pytestmark = pytest.mark.usefixtures("portfolio")
+
 ISSUE = "https://github.com/owner/repo/issues/7"
 TIME = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
 
@@ -30,7 +33,7 @@ def submit(**fields: Any) -> Job:
 
 def start(worker: Worker) -> Job:
     submit()
-    job = jobs.claim(worker, ["owner/repo"], "a lease")
+    job = jobs.claim(worker, "a lease")
     assert job is not None
     return job
 
@@ -66,7 +69,7 @@ def test_submitting_a_job(client: Client, user: User) -> None:
     assert (job.command, job.url, job.harness, job.effort) == ("implement-issue", ISSUE, "codex", "high")
     assert (job.plan, job.review, job.requested_by) == (True, False, user)
     html = page(client, f"/jobs/{job.pk}/")
-    assert "waiting for a free worker that allows owner/repo" in html
+    assert "waiting for a free worker" in html
     assert f'href="{ISSUE}"' in html
 
 
@@ -75,6 +78,7 @@ def test_submitting_a_job(client: Client, user: User) -> None:
     [
         ({"command": "review-pr"}, "Enter a pull request&#x27;s URL"),
         ({"url": "https://example.com/"}, "Enter an issue&#x27;s URL"),
+        ({"url": "https://github.com/a/b/issues/1"}, "a/b isn&#x27;t in a portfolio"),
         ({"url": ""}, "This field is required"),
         ({"model": "--on-host"}, "Enter a model&#x27;s name"),
         ({"plan": "on"}, "Only implement-issue takes this option"),

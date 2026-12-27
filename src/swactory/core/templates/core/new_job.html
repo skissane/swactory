@@ -4,6 +4,16 @@
     <div class="title">
         <h1>New job</h1>
     </div>
+    {% if not has_portfolio %}
+        <p class="empty">
+            A job's repository must be in a portfolio, and there are none yet.
+            {% if user.is_staff %}
+                <a href="{% url 'new_portfolio' %}">Add a portfolio</a> first.
+            {% else %}
+                Ask an administrator to add one.
+            {% endif %}
+        </p>
+    {% endif %}
     <form class="form" method="post">
         {% csrf_token %}
         {{ form.non_field_errors }}

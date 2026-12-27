@@ -6,7 +6,7 @@ import os
 import signal
 import subprocess
 import threading
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import IO, Any
 
 from swactory.protocol import MAX_LINE_LENGTH, MAX_RESULT_LENGTH, parse_target
@@ -26,13 +26,12 @@ class JobError(Exception):
     """A job that this worker won't run."""
 
 
-def build_command(
-    repoutils: Sequence[str], job: Mapping[str, Any], *, repositories: Collection[str], isolate: bool
-) -> list[str]:
+def build_command(repoutils: Sequence[str], job: Mapping[str, Any], *, isolate: bool) -> list[str]:
     """The command line for a job, or JobError.
 
     It checks the job again, although the controller has too, so that the
-    controller can't make this machine run anything else.
+    controller can only make this machine run repoutils. The controller's
+    portfolios say which repositories it runs for.
     """
     command = str(job["command"])
     target = parse_target(str(job["url"]))
@@ -40,8 +39,6 @@ def build_command(
         raise JobError(f"This worker doesn't run {command}.")
     if target is None or target.is_pull != _COMMANDS[command]:
         raise JobError(f"{command} can't take {job['url']}.")
-    if target.repository not in repositories:
-        raise JobError(f"This worker doesn't allow {target.repository}.")
     # Each value is joined to its option, so that it can't be taken for another option.
     args = [*repoutils, command, target.url, f"--harness={job['harness']}"]
     if isolate:

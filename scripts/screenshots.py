@@ -39,10 +39,15 @@ def add_jobs() -> tuple[int, int]:
     from django.utils import timezone  # noqa: PLC0415
 
     from swactory.core import jobs  # noqa: PLC0415
-    from swactory.core.models import Job, Worker  # noqa: PLC0415
+    from swactory.core.models import Job, Portfolio, PortfolioRepository, Worker  # noqa: PLC0415
 
     user = User.objects.create_superuser("simon", password=PASSWORD)
     now = timezone.now()
+    contents = {"Shop": ["owner/website", "owner/tools", "partner/payments"], "Side projects": ["simon/garden"]}
+    for name, repositories in contents.items():
+        portfolio = Portfolio.objects.create(name=name)
+        for repository in repositories:
+            PortfolioRepository.objects.create(portfolio=portfolio, name=repository)
     mac = Worker.objects.create(name="mac-mini", last_seen_at=now)
     linux = Worker.objects.create(name="linux-box", last_seen_at=now)
     Worker.objects.create(name="old-laptop", last_seen_at=now - timedelta(days=9), enabled=False)
@@ -54,7 +59,7 @@ def add_jobs() -> tuple[int, int]:
     def run(worker: Worker, log: str, minutes: int, ending: jobs.Ending | None = None) -> Job:
         """Run the job that was just submitted."""
         lease = f"lease {Job.objects.count()}"
-        job = jobs.claim(worker, ["owner/website", "owner/tools"], lease)
+        job = jobs.claim(worker, lease)
         assert job is not None
         start = now - timedelta(minutes=minutes)
         lines = [jobs.Line(i, start + timedelta(seconds=7 * i), text) for i, text in enumerate(log.splitlines())]
@@ -99,9 +104,13 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     page.emulate_media(color_scheme="light")
     page.goto(f"{url}/workers/")
     save("6-workers")
+    page.goto(f"{url}/portfolios/")
+    save("7-portfolios")
+    page.get_by_label("Edit Shop").click()
+    save("8-edit-portfolio")
     page.set_viewport_size({"width": 390, "height": 800})
     page.goto(f"{url}/jobs/{running}/")
-    save("7-running-job-phone")
+    save("9-running-job-phone")
 
 
 def wait_for_server(port: int) -> None:

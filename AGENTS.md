@@ -15,7 +15,7 @@ Replace this sentence with a one-line description of the project.
 
 - `src/swactory/` is the package.
   It's a Django project, with its settings in `settings.py`, its URLs in `urls.py` and its API, made with django-ninja, in `api.py`.
-- `src/swactory/core/` is its first Django app, which holds the queue of jobs and the workers that run them.
+- `src/swactory/core/` is its first Django app, which holds the portfolios of repositories, the queue of jobs and the workers that run them.
   Only `jobs.py` there may make a job or change its status, so that every change is checked.
   `worker_api.py` there is the API that workers call, with the tokens of `worker_tokens.py`.
   `views.py` there has the pages, which poll for changes with htmx, a copy of which is in `static/core/vendor/`.
@@ -32,7 +32,7 @@ Replace this sentence with a one-line description of the project.
 
 ## Commands
 
-`just run` starts the development server, and `just run-worker owner/name` starts a worker for it.
+`just run` starts the development server, and `just run-worker` starts a worker for it.
 Run `just ci` before you open a pull request.
 It runs `just check`, the tests and the coverage report, as CI does.
 `just fix` reformats the code and fixes what it can of what `just check` finds.

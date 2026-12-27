@@ -21,16 +21,20 @@ just run
 ```
 
 The first run makes a database and an `admin` user and prints that user's password.
-Then start a worker in another terminal, naming a repository that it may run jobs for:
+Then start a worker in another terminal:
 
 ```sh
-just run-worker owner/name
+just run-worker
 ```
 
 Its agents run in microVMs, or on this machine, with its credentials, if you add `--on-host`.
 Both keep their files in the current directory, where Git ignores them.
 
 ### How it works
+
+A portfolio is a named collection of related GitHub repositories, which can belong to different organisations.
+Any worker can run jobs for the repositories in any portfolio, and nobody can submit a job for another repository.
+Only staff can change portfolios.
 
 The home page lists the jobs, and links to the form that submits one.
 A job's page follows its log while it runs, and can cancel it.
@@ -45,10 +49,10 @@ uv run python manage.py worker_token my-worker
 The token is shown only once.
 Running the command again replaces it, and `--revoke` takes it away.
 
-To run a worker without `just`, put the token in a file that only you can read, and name each repository that it may run jobs for:
+To run a worker without `just`, put the token in a file that only you can read:
 
 ```sh
-uv run swactory worker --controller http://127.0.0.1:8000 --token-file worker-token --repository owner/name --isolate
+uv run swactory worker --controller http://127.0.0.1:8000 --token-file worker-token --isolate
 ```
 
 It needs `repoutils` on its `PATH`, or a command for it in `--repoutils`.

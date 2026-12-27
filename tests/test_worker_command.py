@@ -13,7 +13,7 @@ from swactory.worker.client import CallError, Controller, RefusedError, TokenErr
 from swactory.worker.process import TOKEN_VARIABLE
 from swactory.worker.store import Store
 
-ARGS = ["worker", "--repository", "owner/repo", "--isolate", "--repoutils", "true"]
+ARGS = ["worker", "--isolate", "--repoutils", "true"]
 
 
 class Answer(NamedTuple):
@@ -105,7 +105,6 @@ def test_an_unreachable_controller() -> None:
     [
         (["--controller", "ftp://example.com"], "must be an http or https URL"),
         (["--controller", "http://example.com"], "must use https"),
-        (["--controller", "https://example.com", "--repository", "owner"], "isn't a repository"),
         (["--controller", "https://example.com", "--jobs", "0"], "isn't a number"),
         (["--controller", "https://example.com", "--repoutils", "no-such-command"], "can't find repoutils"),
         (["--controller", "https://example.com", "--on-host"], "not allowed with"),

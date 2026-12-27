@@ -38,6 +38,38 @@ class Worker(models.Model):
         return self.last_seen_at is not None and timezone.now() - self.last_seen_at < LEASE_DURATION
 
 
+class Portfolio(models.Model):
+    """A named collection of related repositories, whatever organisations they're in.
+
+    Any worker may run jobs for any portfolio's repositories, and none for other repositories.
+    """
+
+    name = models.CharField(max_length=100, unique=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
+class PortfolioRepository(models.Model):
+    """A GitHub repository in a portfolio. It can be in others too."""
+
+    portfolio = models.ForeignKey(Portfolio, on_delete=models.CASCADE, related_name="repositories")
+    # As owner/name in lower case, as in Job.repository.
+    name = models.CharField(max_length=200)
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [models.UniqueConstraint(fields=["portfolio", "name"], name="unique_portfolio_repository")]
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
 class Job(models.Model):
     """A request to run one repoutils command, and what came of it."""
 
@@ -123,6 +155,11 @@ class Job(models.Model):
     def target(self) -> str:
         """The issue or pull request, as GitHub writes it in short."""
         return f"{self.repository}#{self.url.rpartition('/')[2]}"
+
+    @property
+    def is_in_portfolio(self) -> bool:
+        """Whether a worker may run it."""
+        return PortfolioRepository.objects.filter(name=self.repository).exists()
 
     @property
     def duration(self) -> timedelta | None:

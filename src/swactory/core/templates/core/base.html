@@ -24,6 +24,8 @@
                     <nav aria-label="Main">
                         <a href="{% url 'index' %}"
                            {% if name == "index" %}aria-current="page"{% endif %}>Jobs</a>
+                        <a href="{% url 'portfolios' %}"
+                           {% if name == "portfolios" %}aria-current="page"{% endif %}>Portfolios</a>
                         <a href="{% url 'workers' %}"
                            {% if name == "workers" %}aria-current="page"{% endif %}>Workers</a>
                         {% if user.is_staff %}<a href="{% url 'admin:index' %}">Admin</a>{% endif %}
