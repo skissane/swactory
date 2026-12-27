@@ -42,6 +42,24 @@ run-worker *args='--isolate':
     export SWACTORY_WORKER_TOKEN
     exec uv run swactory worker --controller http://127.0.0.1:{{ quote(port) }} --directory .worker "${@:---isolate}"
 
+# Build the controller's container image
+docker-build:
+    docker build --tag swactory .
+
+# Start the image from docker-build as deploy/compose.yaml does, and check that it answers
+docker-smoke:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    name=swactory-smoke
+    docker rm --force "$name" >/dev/null 2>&1 || true
+    trap 'status=$?; [ "$status" -eq 0 ] || docker logs "$name"; docker rm --force "$name" >/dev/null' EXIT
+    docker run --detach --name "$name" --publish 127.0.0.1::8387 --read-only --tmpfs /tmp --cap-drop ALL \
+        --env DJANGO_SECRET_KEY=smoke --env DJANGO_ALLOWED_HOSTS=127.0.0.1 swactory \
+        sh -c 'swactory migrate_with_backup && swactory backup && exec gunicorn --bind 0.0.0.0:8387 --worker-tmp-dir /dev/shm --no-control-socket swactory.wsgi' >/dev/null
+    url="http://$(docker port "$name" 8387/tcp | head -n 1)"
+    curl --fail --silent --show-error --retry 30 --retry-delay 1 --retry-all-errors --output /dev/null "$url/api/health"
+    curl --fail --silent --show-error --output /dev/null "$url/static/core/app.css"
+
 # Run the test suite
 test:
     uv run --group dev pytest -q

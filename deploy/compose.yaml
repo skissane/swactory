@@ -1,0 +1,38 @@
+# The controller. install-controller copies this to /etc/swactory, and the variables come from
+# controller.env and image.env there.
+name: swactory
+
+x-app: &app
+  image: ${SWACTORY_IMAGE:?set SWACTORY_IMAGE}
+  env_file: /etc/swactory/controller.env
+  volumes:
+    - /var/lib/swactory:/data
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: [/tmp]
+  logging:
+    driver: journald
+
+services:
+  # Runs to its end before web starts.
+  migrate:
+    <<: *app
+    command: ["swactory", "migrate_with_backup"]
+    restart: "no"
+
+  web:
+    <<: *app
+    # Only this machine can connect. docs/deployment.md says how to let others in safely.
+    ports:
+      - "127.0.0.1:${SWACTORY_PORT:-8387}:8387"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8387/api/health')"]
+      interval: 60s
+      timeout: 10s
+      start_period: 60s
+      start_interval: 1s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped

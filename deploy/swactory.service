@@ -1,31 +1,17 @@
-# The controller. install-controller replaces @ROOT@ with the checkout's path.
+# The controller's containers. install-controller copies this to /etc/systemd/system.
 [Unit]
 Description=swactory controller
+Requires=docker.service
 Wants=network-online.target
-After=network-online.target
+After=docker.service network-online.target
 
 [Service]
-Type=notify
-User=swactory
-StateDirectory=swactory
-StateDirectoryMode=0700
-WorkingDirectory=/var/lib/swactory
-Environment=DJANGO_DATABASE=/var/lib/swactory/db.sqlite3
-Environment=DJANGO_STATIC_ROOT=/var/lib/swactory/static
-Environment=SWACTORY_PORT=8387
-# Its values replace the ones above.
-EnvironmentFile=/etc/swactory/controller.env
-ExecStartPre=@ROOT@/.venv/bin/swactory migrate --noinput
-ExecStartPre=@ROOT@/.venv/bin/swactory collectstatic --noinput --clear --verbosity 0
-# Only this machine can connect. docs/deployment.md says how to let others in safely.
-ExecStart=@ROOT@/.venv/bin/gunicorn --bind 127.0.0.1:${SWACTORY_PORT} --workers 2 --threads 4 swactory.wsgi
-Restart=on-failure
-RestartSec=5
-NoNewPrivileges=yes
-PrivateDevices=yes
-PrivateTmp=yes
-ProtectHome=yes
-ProtectSystem=strict
+Type=oneshot
+RemainAfterExit=yes
+Environment=COMPOSE_FILE=/etc/swactory/compose.yaml
+Environment=COMPOSE_ENV_FILES=/etc/swactory/controller.env,/etc/swactory/image.env
+ExecStart=/usr/bin/env docker compose up --detach --remove-orphans
+ExecStop=/usr/bin/env docker compose down
 
 [Install]
 WantedBy=multi-user.target

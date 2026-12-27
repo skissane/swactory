@@ -37,3 +37,17 @@ updates:
     labels:
       - dependencies
       - type:maintenance
+
+  # The images that the Dockerfile builds from.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # bump-uv.yml updates uv's image with every other uv pin.
+    ignore:
+      - dependency-name: "astral-sh/uv"
+    labels:
+      - dependencies
+      - type:maintenance

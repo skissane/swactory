@@ -65,6 +65,11 @@ dependencies:
         commit: 'sha1-36300bab3f61b84e19f32b6bd26b7897f3c7e951'
         owner_id: 115962839
         repo_id: 846733598
+    'docker/login-action@v4.8.0':
+        ref: 'v4.8.0'
+        commit: 'sha1-8aa5831fb8d48d8f76594c7ddde61ae58019f550'
+        owner_id: 5429470
+        repo_id: 287743349
     'extractions/setup-crate@0551596312d4008a6dfbc4d3c38fa20eaef46d2d':
         ref: 'v2.0.0'
         commit: 'sha1-0551596312d4008a6dfbc4d3c38fa20eaef46d2d'
@@ -93,4 +98,5 @@ dependencies:
             - 'actions/upload-artifact@v7.0.2'
             - 'anthropics/claude-code-action@v1.0.298'
             - 'astral-sh/setup-uv@v10.4.2'
+            - 'docker/login-action@v4.8.0'
             - 'extractions/setup-just@v4.0.0'

@@ -1,50 +1,103 @@
 #!/usr/bin/env bash
-# Installs the controller as a systemd service, or upgrades it to what the checkout now holds.
+# Installs the controller, or upgrades it to the commit that's checked out.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-config=/etc/swactory/controller.env
+usage="Usage: sudo $0 [--build | --image IMAGE]
 
+  --build        build the image here, rather than pull the one that CI built
+  --image IMAGE  run this image, such as an earlier one, rather than the checkout's"
+
+repository=ghcr.io/skissane/swactory
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+config=/etc/swactory
+data=/var/lib/swactory
+# The user in the image.
+owner=10001
+# How many images to keep, for going back to.
+keep=3
+build=false
+image=
+
+while (($#)); do
+    case "$1" in
+        --build) build=true ;;
+        --image)
+            image="${2:?--image needs an image}"
+            shift
+            ;;
+        *)
+            echo "$usage" >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
 if [[ $EUID -ne 0 ]]; then
     echo "Run this as root, with sudo." >&2
     exit 1
 fi
-case "$root" in
-    /home/* | /root/*)
-        echo "Move the checkout out of $root, such as to /opt/swactory, as the service can't read home directories." >&2
-        exit 1
-        ;;
-esac
+docker compose version >/dev/null
 
-# uv would otherwise put Python in root's home directory, which the service can't read.
-export UV_PYTHON_INSTALL_DIR="$root/.python"
-uv sync --project "$root" --frozen --no-dev --managed-python
-
-if ! id swactory >/dev/null 2>&1; then
-    useradd --system --home-dir /var/lib/swactory --shell /usr/sbin/nologin swactory
+if [[ -z $image ]]; then
+    # The checkout can belong to someone else, which Git otherwise refuses.
+    image="$repository:sha-$(git -c safe.directory="$root" -C "$root" rev-parse HEAD)"
+fi
+# First, so that a failure leaves the running controller alone.
+if $build; then
+    docker build --tag "$image" "$root"
+elif ! docker image inspect "$image" >/dev/null 2>&1 && ! docker pull "$image"; then
+    echo "If CI hasn't published this commit's image yet, wait for it, or use --build." >&2
+    exit 1
 fi
 
-if [[ ! -e $config ]]; then
-    install -d -m 0755 /etc/swactory
-    key="$("$root/.venv/bin/python" -c 'import secrets; print(secrets.token_urlsafe(50))')"
+install -d -m 0755 "$config"
+install -d -m 0700 -o "$owner" -g "$owner" "$data"
+if [[ ! -e $config/controller.env ]]; then
+    key="$(docker run --rm "$image" python -c 'import secrets; print(secrets.token_urlsafe(50))')"
     (
         umask 077
-        cat >"$config" <<EOF
+        cat >"$config/controller.env" <<EOF
 DJANGO_SECRET_KEY=$key
-# The names that browsers and workers reach the controller by, separated by commas.
+# The names that browsers and workers reach the controller by, separated by commas. Keep the first two.
 DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1
 # Set this once an HTTPS proxy is in front, so that browsers send cookies only over HTTPS.
 #DJANGO_HTTPS=true
 # Lets the controller check that repositories exist.
 #SWACTORY_GITHUB_TOKEN=
+# The port on this machine.
+#SWACTORY_PORT=8387
 EOF
     )
-    echo "Made $config."
+    echo "Made $config/controller.env."
+fi
+if [[ -e $config/image.env ]]; then
+    echo "Was running: $(sed -n 's/^SWACTORY_IMAGE=//p' "$config/image.env")"
+fi
+echo "SWACTORY_IMAGE=$image" >"$config/image.env"
+install -m 0644 "$root/deploy/compose.yaml" "$config/compose.yaml"
+install -m 0644 "$root/deploy/swactory.service" /etc/systemd/system/swactory.service
+systemctl daemon-reload
+systemctl enable --quiet swactory.service
+echo "Starting $image"
+if ! systemctl restart swactory.service; then
+    echo "It didn't start. See: journalctl -u swactory -u docker CONTAINER_NAME=swactory-migrate-1" >&2
+    exit 1
 fi
 
-sed "s|@ROOT@|$root|g" "$root/deploy/swactory.service" >/etc/systemd/system/swactory.service
-systemctl daemon-reload
-systemctl enable swactory.service
-systemctl restart swactory.service
+for ((i = 0; ; i++)); do
+    health="$(docker inspect --format '{{.State.Health.Status}}' swactory-web-1)"
+    if [[ $health == healthy ]]; then
+        break
+    fi
+    if ((i >= 60)); then
+        echo "It started, but isn't answering. See: journalctl CONTAINER_NAME=swactory-web-1" >&2
+        exit 1
+    fi
+    sleep 1
+done
 "$root/deploy/manage" ensure_superuser
-echo "The controller has started. See its log with: journalctl -u swactory -f"
+
+# docker image ls puts the newest first.
+docker image ls "$repository" --format '{{.Repository}}:{{.Tag}}' | grep -vxF "$image" | tail -n "+$keep" |
+    xargs --no-run-if-empty docker image rm >/dev/null || true
+echo "The controller is running. See its log with: journalctl -f CONTAINER_NAME=swactory-web-1"
