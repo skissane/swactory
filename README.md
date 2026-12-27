@@ -28,8 +28,8 @@ just run-worker
 ```
 
 Its agents run in microVMs, or on this machine, with its credentials, if you add `--on-host`.
-To use another port, set `SWACTORY_PORT` for both.
-Both keep their files in the current directory, where Git ignores them.
+To use another port, set `SWACTORY_WEB_PORT` for both.
+Both keep their files in the repository, where Git ignores them.
 If `gh` is logged in, the server uses its token to check that repositories exist.
 
 ### How it works
@@ -48,7 +48,7 @@ Workers don't use this token, so a worker's own login must be able to see the re
 
 The home page lists the jobs, and links to the form that submits one.
 A job's page follows its log while it runs, and can cancel it.
-Every page needs a login, except the login page itself and `/api/health`.
+Every page needs a login, except the login page itself and `/healthz/`.
 
 A worker calls the API under `/api/worker/` with its own token, which you make in the admin, or with this command:
 
@@ -72,8 +72,7 @@ A controller on another machine needs an `https` URL, unless you pass `--allow-h
 The worker keeps what it hasn't sent in its own SQLite database, so it loses nothing while the controller is down.
 Ctrl-C stops its jobs, reports them as failed, and then stops the worker.
 
-In production, gunicorn serves `swactory.wsgi`, with `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS` set.
-`swactory collectstatic` first gathers the static files that it serves.
+[docs/deployment.md](docs/deployment.md) describes how to run the controller, in Docker, and the workers for real.
 
 [AGENTS.md](AGENTS.md) gives the conventions that every change follows.
 

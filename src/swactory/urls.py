@@ -6,6 +6,7 @@ from django.urls import URLPattern, URLResolver, path
 
 from swactory.api import api
 from swactory.core import views
+from swactory.core.health import healthz
 
 urlpatterns: list[URLPattern | URLResolver] = [
     path("", views.index, name="index"),
@@ -20,6 +21,7 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path("portfolios/<int:portfolio_id>/delete/", views.delete_portfolio, name="delete_portfolio"),
     path("github/", views.github_token, name="github_token"),
     path("workers/", views.workers, name="workers"),
+    path("healthz/", healthz, name="healthz"),
     path("login/", LoginView.as_view(redirect_authenticated_user=True), name="login"),
     path("logout/", LogoutView.as_view(), name="logout"),
     path("admin/", admin.site.urls),

@@ -1,0 +1,40 @@
+# Gives the image CI's publish job pushed for a commit, sha-<commit>, a version
+# tag when a v* tag is pushed: v1.2.3 becomes ghcr.io/<owner>/swactory:1.2.3. It
+# builds nothing, so the version is the image CI tested. It fails if there is no
+# image for the commit: tag a commit on main once its CI run has published,
+# or re-run this once it has.
+name: Image
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+permissions: {}
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+
+      # --prefer-index=false copies the manifest as it is, so the version tag
+      # has the sha- tag's digest.
+      - name: Tag the commit's image with the version
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker buildx imagetools create --prefer-index=false \
+            --tag "$image:${GITHUB_REF_NAME#v}" "$image:sha-$GITHUB_SHA"

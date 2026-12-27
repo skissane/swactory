@@ -72,7 +72,8 @@ omit-dependencies = { check = ["pyright"] }
 [tool.repoutils.long-files]
 include = ["*.py"]
 limit = 600
-limits = { "tests/*" = 700 }
+# install.py is one file, as it runs standalone.
+limits = { "tests/*" = 700, "install/*" = 1100 }
 
 # `just duplicate-code-check` fails on a block of more than this many lines
 # that's in two places. Lower it as the duplicates go, so new copies can't come back.
@@ -226,6 +227,8 @@ environments = [
 [tool.ruff]
 line-length = 120
 target-version = "py314"
+# The scripts in install/ run on the host's own Python, not the image's.
+per-file-target-version = { "install/*.py" = "py312" }
 
 [tool.ruff.lint]
 select = ["B", "C4", "E", "F", "W", "I", "PERF", "RUF", "SIM", "UP", "PGH004", "PLC0415", "PLW1514"]
@@ -237,12 +240,17 @@ preview = true
 explicit-preview-rules = true
 
 [tool.mypy]
-files = ["src", "tests"]
+files = ["src", "install", "tests"]
 strict = true
 mypy_path = "src"
 explicit_package_bases = true
 warn_unreachable = true
 plugins = ["mypy_django_plugin.main"]
+
+[[tool.mypy.overrides]]
+# It has no type hints.
+module = ["gunicorn.*"]
+ignore_missing_imports = true
 
 [tool.django-stubs]
 django_settings_module = "swactory.settings"
@@ -257,12 +265,14 @@ extraPaths = ["src"]
 testpaths = ["tests"]
 filterwarnings = ["error"]
 DJANGO_SETTINGS_MODULE = "swactory.settings"
+pythonpath = ["."]
 
 [tool.coverage.run]
-source = ["swactory"]
+source = ["swactory", "install"]
 branch = true
 
 [tool.coverage.report]
+exclude_also = ['if __name__ == "__main__":']
 show_missing = true
 skip_empty = true
 

@@ -1,0 +1,61 @@
+# The controller. Static: everything that varies per host comes from the env
+# file (in a deployment /etc/opt/swactory/swactory.env, written by install.py;
+# see example.env), e.g.
+#   docker compose --env-file /etc/opt/swactory/swactory.env up -d
+name: swactory
+
+x-hardening: &hardening
+  image: ${SWACTORY_IMAGE:?set SWACTORY_IMAGE}
+  user: "10001:10001"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: [/tmp]
+  environment: &environment
+    SWACTORY_IMAGE: ${SWACTORY_IMAGE:?set SWACTORY_IMAGE}
+    SWACTORY_TIME_ZONE: ${SWACTORY_TIME_ZONE:-UTC}
+    # Docker's journald driver timestamps every line already.
+    SWACTORY_LOG_TIMESTAMPS: "0"
+  volumes:
+    - ${SWACTORY_DATA_DIR:?set SWACTORY_DATA_DIR}:/data
+  logging:
+    driver: ${SWACTORY_LOG_DRIVER:-journald}
+
+services:
+  # Runs once on every `up`, before web starts. Backs the database up to
+  # /data/backups if migrations are pending, migrates, and makes sure the
+  # admin superuser exists.
+  migrate:
+    <<: *hardening
+    command: ["python", "manage.py", "migrate_with_backup"]
+    environment:
+      <<: *environment
+      SWACTORY_INITIAL_ADMIN_PASSWORD: ${SWACTORY_INITIAL_ADMIN_PASSWORD:-}
+    restart: "no"
+
+  web:
+    <<: *hardening
+    # Published on the host's loopback address only. docs/deployment.md says
+    # how to let other machines in safely.
+    ports:
+      - "127.0.0.1:${SWACTORY_WEB_PORT:-8387}:8387"
+    environment:
+      <<: *environment
+      # Hostnames (comma-separated) an HTTPS proxy, such as Cloudflare Tunnel,
+      # also serves the UI at.
+      SWACTORY_PUBLIC_HOSTS: ${SWACTORY_PUBLIC_HOSTS:-}
+      # Optional token for checking that repositories exist.
+      SWACTORY_GITHUB_TOKEN: ${SWACTORY_GITHUB_TOKEN:-}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8387/healthz/')"]
+      interval: 60s
+      timeout: 10s
+      # While starting, check every few seconds, so it's healthy (and
+      # install.py --check stops waiting) soon after it answers rather than a
+      # whole interval later.
+      start_period: 60s
+      start_interval: 2s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped

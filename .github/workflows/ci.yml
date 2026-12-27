@@ -155,6 +155,54 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: just check
 
+      - name: Check the Compose file
+        run: just compose-check
+
+      - name: Build the controller's image
+        run: just docker-build
+
+      - name: Smoke test the controller's image
+        run: just docker-smoke
+
+      # The publish job pushes this image, which is the one tested here, and not
+      # a rebuild. It runs no code of the project, as it can write packages.
+      - name: Save the controller's image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save --output swactory-image.tar swactory
+
+      - name: Upload the controller's image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: docker-image
+          path: swactory-image.tar
+          retention-days: 1
+
+  # Pushes the image to GHCR, as ghcr.io/<owner>/swactory:sha-<commit>, which
+  # install.py pulls, and :latest. image.yml gives it a version tag when a v*
+  # tag is pushed. The if checks
+  # needs.build.result, as success() would also check dependabot-fix, which is
+  # always skipped on main.
+  publish:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      packages: write
+    # One push at a time, with every commit's kept in the queue, as each needs its image.
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+      queue: max
+
+    steps:
+      - name: Push to GHCR
+        uses: sjktools/repoutils/.github/actions/ghcr-push@v0.7.0
+        with:
+          artifact: docker-image
+          archive: swactory-image.tar
+          sha-prefix: sha-
 
   coverage:
     needs: dependabot-fix
