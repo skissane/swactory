@@ -213,17 +213,23 @@ STATIC_URL = "static/"
 STATIC_ROOT = os.environ.get("SWACTORY_STATIC_ROOT")
 
 
-# Send Django's and the app's logs to stderr, where Docker (and so journald)
-# collects them. Docker's journald driver timestamps every line, so the
-# containers turn the timestamp off.
-_log_format = "{levelname} {name}: {message}"
-if _env_bool("SWACTORY_LOG_TIMESTAMPS", True):
-    _log_format = "{asctime} " + _log_format
+def _log_format() -> str:
+    """The format of a log line, which starts with the time unless ``SWACTORY_LOG_TIMESTAMPS`` is off.
 
+    Docker's journald driver timestamps every line, so the containers turn it off.
+    """
+    log_format = "{levelname} {name}: {message}"
+    if _env_bool("SWACTORY_LOG_TIMESTAMPS", True):
+        return "{asctime} " + log_format
+    return log_format
+
+
+# Send Django's and the app's logs to stderr, where Docker (and so journald)
+# collects them.
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "formatters": {"stderr": {"format": _log_format, "style": "{"}},
+    "formatters": {"stderr": {"format": _log_format(), "style": "{"}},
     "handlers": {"stderr": {"class": "logging.StreamHandler", "formatter": "stderr"}},
     "loggers": {
         "django": {"handlers": ["stderr"], "level": "INFO"},

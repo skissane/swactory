@@ -57,6 +57,15 @@ def test_env_bool_default_and_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
         settings._env_bool("SWACTORY_TEST_BOOL", True)
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("1", "{asctime} {levelname} {name}: {message}"), ("0", "{levelname} {name}: {message}")],
+)
+def test_log_format(monkeypatch: pytest.MonkeyPatch, value: str, expected: str) -> None:
+    monkeypatch.setenv("SWACTORY_LOG_TIMESTAMPS", value)
+    assert settings._log_format() == expected
+
+
 def test_env_list(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SWACTORY_TEST_LIST", " a, ,b ")
     assert settings._env_list("SWACTORY_TEST_LIST") == ["a", "b"]
