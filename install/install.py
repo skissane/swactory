@@ -103,6 +103,9 @@ CF_ACCESS_TEAM_KEY = "SWACTORY_CF_ACCESS_TEAM_DOMAIN"
 CF_ACCESS_AUD_KEY = "SWACTORY_CF_ACCESS_AUD"
 ADMIN_EMAIL_KEY = "SWACTORY_ADMIN_EMAIL"
 GITHUB_TOKEN_KEY = "SWACTORY_GITHUB_TOKEN"
+GITHUB_CLIENT_ID_KEY = "SWACTORY_GITHUB_CLIENT_ID"
+# Kept out of what --dry-run prints. A client ID isn't a secret, but its owner may not want it shared.
+PRIVATE_KEYS = (GITHUB_TOKEN_KEY, GITHUB_CLIENT_ID_KEY)
 
 # One hostname, as settings.py accepts it.
 HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
@@ -149,6 +152,7 @@ def render_env_file(values: Mapping[str, str]) -> str:
         CF_ACCESS_AUD_KEY,
         ADMIN_EMAIL_KEY,
         GITHUB_TOKEN_KEY,
+        GITHUB_CLIENT_ID_KEY,
         PASSWORD_KEY,
     )
     known = [key for key in ordered if key in values]
@@ -486,6 +490,14 @@ def parse_github_token(text: str) -> str:
     return token
 
 
+def parse_github_client_id(text: str) -> str:
+    """``--github-client-id``'s OAuth App client ID, checked so that it can't break the env file."""
+    client_id = text.strip()
+    if client_id and not re.fullmatch(r"[A-Za-z0-9_.-]+", client_id):
+        raise InstallError("--github-client-id: invalid client ID format")
+    return client_id
+
+
 def generate_password() -> str:
     """The admin user's initial password."""
     return secrets.token_urlsafe(16)
@@ -500,6 +512,7 @@ def build_env(
     cf_access_aud: str | None,
     admin_email: str | None,
     github_token: str | None,
+    github_client_id: str | None,
     image: str,
     data_dir: Path,
     upgrade_dir: Path,
@@ -538,6 +551,7 @@ def build_env(
         (CF_ACCESS_AUD_KEY, cf_access_aud, parse_cf_access_aud),
         (ADMIN_EMAIL_KEY, admin_email, parse_admin_email),
         (GITHUB_TOKEN_KEY, github_token, parse_github_token),
+        (GITHUB_CLIENT_ID_KEY, github_client_id, parse_github_client_id),
     ):
         setting = previous.get(key, "") if given is None else parser(given)
         values.pop(key, None)
@@ -580,6 +594,14 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         "--github-token",
         metavar="TOKEN",
         help="the token that checks repositories exist, kept until given again ('' for none)",
+    )
+    parser.add_argument(
+        "--github-client-id",
+        metavar="ID",
+        help=(
+            "the client ID of an OAuth App with device flow, which staff sign the controller in to GitHub with"
+            " on its GitHub page, kept until given again ('' for none)"
+        ),
     )
     image = parser.add_mutually_exclusive_group()
     image.add_argument(
@@ -645,6 +667,7 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         cf_access_aud=args.cf_access_aud,
         admin_email=args.admin_email,
         github_token=args.github_token,
+        github_client_id=args.github_client_id,
         image=image,
         data_dir=paths.data_dir,
         upgrade_dir=paths.upgrade_dir,
@@ -1008,8 +1031,9 @@ def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
     if args.dry_run:
         system.say(f"# Would write {env_file}:")
         values = dict(settings.values)
-        if GITHUB_TOKEN_KEY in values:
-            values[GITHUB_TOKEN_KEY] = "<redacted>"
+        for key in PRIVATE_KEYS:
+            if key in values:
+                values[key] = "<redacted>"
         system.say(render_env_file(values).removesuffix("\n"))
         return
     install(args, system, paths, env_file, settings)

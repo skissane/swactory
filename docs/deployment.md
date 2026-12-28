@@ -30,7 +30,8 @@ Change that password after you log in.
 
 These options change a setting, and a later run keeps it until you give the option again:
 
-- `--github-token=TOKEN` lets the controller check that repositories exist, as the [README](../README.md#how-it-works) describes.
+- `--github-client-id=ID` lets staff [sign the controller in to GitHub](#github) on its GitHub page, so that it can check that repositories exist.
+- `--github-token=TOKEN` gives it a token for that instead, as the [README](../README.md#how-it-works) describes.
 - `--public-hosts=HOSTS` names the hosts that [an HTTPS proxy](#https) serves it at.
 - `--cf-access-team=DOMAIN` and `--cf-access-aud=AUD` log people in [through Cloudflare Access](#cloudflare-tunnel-and-access), and `--admin-email=EMAIL` gives the `admin` user the address that it logs in with.
 
@@ -123,6 +124,31 @@ A Bypass policy for `/api/worker/` would open that path to the internet, with on
 Access sends no token for a bypassed request either, so a tunnel that checks them refuses it.
 A worker on the controller's own machine needs none of this, as it can use `http://127.0.0.1:8387`.
 
+## GitHub
+
+The controller checks that a repository exists before adding it to a portfolio, which needs a GitHub token.
+Rather than make one by hand, staff can sign it in on its GitHub page, with GitHub's [device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow).
+That needs an OAuth App, which you register once:
+
+1. On GitHub, go to **Settings**, **Developer settings**, **OAuth Apps**, and **New OAuth App**.
+2. Give it a name, such as swactory, and a homepage URL, such as this repository's.
+   GitHub insists on a redirect URI, which the device flow never uses, so give it the homepage URL too.
+3. Tick **Enable Device Flow**, and untick **Expire user access tokens**, as the controller can't renew a token without a client secret.
+4. Register it, and copy its client ID.
+   It needs no client secret.
+5. Run `sudo ./install/install.py --github-client-id=ID`.
+
+Then, on the controller's GitHub page, choose **Sign in to GitHub**, open GitHub, and enter the code that the page shows.
+GitHub asks you to allow the `repo` scope, which lets the controller read and write your repositories, as no smaller scope lets it see private ones.
+It only reads.
+To see repositories in an organization that restricts OAuth Apps, an owner must approve the app in the organization's **Third-party access** settings.
+The controller keeps the token in its database.
+**Sign out** forgets it, and removing the app from your **Authorized OAuth Apps** on GitHub revokes it.
+A token from `--github-token` comes first, so there's nothing to sign in to while there is one.
+
+The client ID isn't a secret, as a device flow needs none, but anyone who has it can ask GitHub's users to sign in to your app.
+So `install.py --dry-run` doesn't show it.
+
 ## A worker
 
 A worker runs as your own user, so that it has your `gh` login and your agents.
@@ -190,7 +216,7 @@ sudo tar -czf swactory-backup.tar.gz /etc/opt/swactory /var/opt/swactory/db
 sudo systemctl start swactory
 ```
 
-The copy is secret, as it has the secret key and any GitHub token in it.
+The copy is secret, as it has the secret key and any GitHub token in it, including one that staff signed in with.
 A worker needs no backup, as its own database holds only what it hasn't sent yet.
 
 ## Upgrades

@@ -5,6 +5,8 @@ import os
 import subprocess
 import sys
 import threading
+import time
+import urllib.parse
 from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,9 +20,12 @@ from django.utils.html import strip_tags
 from pytest_django import Settings
 
 from swactory.core import github
-from swactory.core.models import Portfolio
+from swactory.core.models import GitHubLogin, Portfolio
 
 pytestmark = pytest.mark.django_db
+
+
+DEVICE_CODE = {"device_code": "the-device-code", "user_code": "ABCD-1234", "expires_in": 900, "interval": 5}
 
 
 class FakeGitHub(ThreadingHTTPServer):
@@ -35,7 +40,11 @@ class FakeGitHub(ThreadingHTTPServer):
             "/repos/owner/repo": (200, json.dumps({"full_name": "Owner/Repo"})),
             "/repos/owner/old": (301, f"{self.url}/repositories/1"),
             "/repositories/1": (200, json.dumps({"full_name": "Owner/New"})),
+            "/login/device/code": (200, json.dumps(DEVICE_CODE | {"verification_uri": f"{self.url}/login/device"})),
         }
+        # The device flow's answers about the token, in turn.
+        self.token_answers: list[tuple[int, str]] = []
+        self.posts: list[tuple[str, dict[str, list[str]]]] = []
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -54,6 +63,20 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body.encode())
 
+    def do_POST(self) -> None:
+        fields = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        self.server.posts.append((self.path, fields))
+        if self.path == "/login/oauth/access_token":
+            status, body = self.server.token_answers.pop(0)
+        else:
+            status, body = self.server.answers.get(self.path, (404, "Not Found"))
+        self.send_response(status)
+        if status == 302:
+            self.send_header("Location", body)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body.encode())
+
     @override
     def log_message(self, format: str, *args: object) -> None:
         pass
@@ -64,6 +87,7 @@ def fake(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Iterator[FakeGi
     settings.SWACTORY_GITHUB_TOKEN = "a-token"
     with FakeGitHub() as server:
         monkeypatch.setattr(github, "API_URL", server.url)
+        monkeypatch.setattr(github, "LOGIN_URL", server.url)
         thread = threading.Thread(target=server.serve_forever, args=(0.01,))
         thread.start()
         yield server
@@ -181,6 +205,9 @@ def test_the_settings_from_the_environment(tmp_path: Path) -> None:
     assert read() == ""
     assert read(SWACTORY_GITHUB_TOKEN="from-a-variable") == "from-a-variable"
     assert read(SWACTORY_GITHUB_TOKEN="x", SWACTORY_GITHUB_TOKEN_FILE=str(file)) == "from-a-file"
+    code = "from swactory import settings; print(settings.SWACTORY_GITHUB_CLIENT_ID)"
+    assert read() == ""
+    assert read(SWACTORY_GITHUB_CLIENT_ID=" Ov23liExample ") == "Ov23liExample"
 
 
 def test_an_https_proxy(settings: Settings, user: User) -> None:
@@ -251,11 +278,175 @@ def test_the_token_page_when_the_token_doesnt_work(admin_client: Client, fake: F
 
 
 def test_the_token_page_without_a_token(admin_client: Client) -> None:
-    assert "The controller has no token" in token_page(admin_client)
+    page = token_page(admin_client)
+    assert "The controller has no token" in page
+    assert "--github-client-id" in page
+    assert "Sign in to GitHub" not in page
+
+
+@pytest.fixture
+def signing_in(fake: FakeGitHub, settings: Settings) -> FakeGitHub:
+    """GitHub, with an OAuth App to sign in with, and no token in the setting."""
+    settings.SWACTORY_GITHUB_TOKEN = ""
+    settings.SWACTORY_GITHUB_CLIENT_ID = "the-client-id"
+    return fake
+
+
+def check(client: Client) -> tuple[str, str | None]:
+    """The text of the answer to the page's question whether the sign-in has ended, and where it sends the page."""
+    response = client.post("/github/sign-in/check/")
+    assert response.status_code == 200
+    return " ".join(strip_tags(response.content.decode()).split()), response.headers.get("HX-Redirect")
+
+
+def test_signing_in(admin_client: Client, signing_in: FakeGitHub) -> None:
+    assert "Sign in to GitHub" in token_page(admin_client)
+    assert admin_client.post("/github/sign-in/").headers["Location"] == "/github/"
+    grant = "urn:ietf:params:oauth:grant-type:device_code"
+    assert signing_in.posts == [("/login/device/code", {"client_id": ["the-client-id"], "scope": ["repo"]})]
+    html = admin_client.get("/github/").content.decode()
+    assert "ABCD-1234" in html
+    assert f'href="{signing_in.url}/login/device"' in html
+    assert 'hx-trigger="every 5s"' in html
+    assert "the-device-code" not in html
+
+    signing_in.token_answers = [
+        (200, '{"error": "authorization_pending"}'),
+        (200, '{"error": "slow_down", "interval": 10}'),
+        (200, '{"access_token": "gho_signed", "token_type": "bearer", "scope": "repo"}'),
+    ]
+    text, redirect = check(admin_client)
+    assert "ABCD-1234" in text
+    assert redirect is None
+    response = admin_client.post("/github/sign-in/check/")
+    assert 'hx-trigger="every 10s"' in response.content.decode()
+    assert check(admin_client) == ("", "/github/")
+    assert signing_in.posts[-1] == (
+        "/login/oauth/access_token",
+        {"client_id": ["the-client-id"], "device_code": ["the-device-code"], "grant_type": [grant]},
+    )
+    login = GitHubLogin.objects.get()
+    assert (login.token, login.signed_in_by.username if login.signed_in_by else None) == ("gho_signed", "admin")
+
+    signing_in.answers["/user"] = (200, json.dumps({"login": "simon"}))
+    signing_in.headers = {"X-OAuth-Scopes": "repo"}
+    page = token_page(admin_client)
+    for text in ("Status Working", "Kind OAuth token", "Read from Signed in here by admin,", "Sign out"):
+        assert text in page
+    assert "ABCD-1234" not in page
+    assert "gho_signed" not in admin_client.get("/github/").content.decode()
+    github.find_problems(["owner/repo"])
+    assert signing_in.requests[-1] == ("/repos/owner/repo", "Bearer gho_signed")
+
+    assert admin_client.post("/github/sign-out/").headers["Location"] == "/github/"
+    assert not GitHubLogin.objects.exists()
+    assert "Sign in to GitHub" in token_page(admin_client)
+
+
+@pytest.mark.parametrize(
+    ("answer", "problem"),
+    [
+        ((200, '{"error": "expired_token"}'), "The code expired before anyone entered it on GitHub."),
+        ((200, '{"error": "access_denied"}'), "Someone cancelled the sign-in on GitHub."),
+        (
+            (400, '{"error": "unsupported_grant_type", "error_description": "<b>No</b>"}'),
+            "refused the sign-in: <b>No</b>",
+        ),
+        ((200, '{"access_token": "not a token"}'), "GitHub's answer has no token."),
+        ((502, "<html>"), "GitHub answered with HTTP 502."),
+        ((200, "[]"), "GitHub's answer isn't a JSON object."),
+    ],
+)
+def test_a_sign_in_that_fails(
+    admin_client: Client, signing_in: FakeGitHub, answer: tuple[int, str], problem: str
+) -> None:
+    admin_client.post("/github/sign-in/")
+    signing_in.token_answers = [answer]
+    response = admin_client.post("/github/sign-in/check/")
+    assert problem.replace("<", "&lt;").replace(">", "&gt;").replace("'", "&#x27;") in response.content.decode()
+    assert "Sign in to GitHub" in response.content.decode()
+    assert not GitHubLogin.objects.exists()
+    # The session forgot the sign-in, so the page offers to start again.
+    assert "ABCD-1234" not in token_page(admin_client)
+
+
+def test_a_sign_in_that_expired(admin_client: Client, signing_in: FakeGitHub) -> None:
+    admin_client.post("/github/sign-in/")
+    session = admin_client.session
+    session["github_sign_in"]["expires_at"] = time.time() - 1
+    session.save()
+    text, redirect = check(admin_client)
+    assert "The code expired before anyone entered it on GitHub." in text
+    assert redirect is None
+    assert [path for path, _ in signing_in.posts] == ["/login/device/code"]
+
+
+def test_cancelling_a_sign_in(admin_client: Client, signing_in: FakeGitHub) -> None:
+    admin_client.post("/github/sign-in/")
+    assert admin_client.post("/github/sign-in/cancel/").headers["Location"] == "/github/"
+    assert "ABCD-1234" not in token_page(admin_client)
+
+
+@pytest.mark.parametrize(
+    ("answer", "problem"),
+    [
+        ((200, '{"error": "device_flow_disabled"}'), "doesn't have Enable Device Flow ticked"),
+        ((401, '{"error": "incorrect_client_credentials"}'), "GitHub doesn't know the OAuth App"),
+        ((404, "Not Found"), "GitHub answered with HTTP 404."),
+        ((200, "{}"), "GitHub's answer about the sign-in isn't as expected"),
+        ((200, "<html>"), "GitHub's answer isn't JSON."),
+        # Nothing in the device flow redirects.
+        ((302, "http://127.0.0.1:1/"), "GitHub answered with HTTP 302."),
+        ((200, json.dumps(DEVICE_CODE | {"verification_uri": "javascript:alert(1)"})), "it links to another site"),
+    ],
+)
+def test_a_sign_in_that_cant_start(
+    admin_client: Client, signing_in: FakeGitHub, answer: tuple[int, str], problem: str
+) -> None:
+    signing_in.answers["/login/device/code"] = answer
+    page = " ".join(strip_tags(admin_client.post("/github/sign-in/").content.decode()).split())
+    assert problem.replace("'", "&#x27;") in page
+    assert "Sign in to GitHub" in page
+    assert "github_sign_in" not in admin_client.session
+
+
+def test_github_is_unreachable_for_a_sign_in(
+    admin_client: Client, signing_in: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(github, "LOGIN_URL", "http://127.0.0.1:1")
+    assert "GitHub can&#x27;t be reached:" in admin_client.post("/github/sign-in/").content.decode()
+
+
+def test_slowing_down_without_saying_how_much(admin_client: Client, signing_in: FakeGitHub) -> None:
+    admin_client.post("/github/sign-in/")
+    signing_in.token_answers = [(200, '{"error": "slow_down", "interval": "soon"}')]
+    assert 'hx-trigger="every 10s"' in admin_client.post("/github/sign-in/check/").content.decode()
+
+
+def test_the_setting_comes_before_a_sign_in(admin_client: Client, signing_in: FakeGitHub, settings: Settings) -> None:
+    login = GitHubLogin.objects.create(token="gho_signed")
+    assert str(login) == "The controller's GitHub login"
+    assert github.token() == "gho_signed"
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_setting"
+    assert github.token() == "ghp_setting"
+    page = token_page(admin_client)
+    assert "variable SWACTORY_GITHUB_TOKEN" in page
+    assert "Sign out" not in page
+    assert admin_client.post("/github/sign-in/").status_code == 403
+
+
+def test_signing_in_needs_an_oauth_app(admin_client: Client, fake: FakeGitHub, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = ""
+    for path in ("/github/sign-in/", "/github/sign-in/check/"):
+        assert admin_client.post(path).status_code == 403
+    assert fake.posts == []
 
 
 @pytest.mark.usefixtures("user")
-def test_only_staff_can_see_the_token_page(client: Client) -> None:
+def test_only_staff_can_see_the_token_page(client: Client, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_CLIENT_ID = "the-client-id"
     client.login(username="simon", password="a password only for the tests")
     assert client.get("/github/").status_code == 403
+    for path in ("/github/sign-in/", "/github/sign-in/check/", "/github/sign-in/cancel/", "/github/sign-out/"):
+        assert client.post(path).status_code == 403
     assert 'href="/github/"' not in client.get("/").content.decode()
