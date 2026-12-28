@@ -139,6 +139,8 @@ SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if SWACTORY_PUBLIC
 # The container image this stack runs and the commit it was built from.
 SWACTORY_IMAGE = os.environ.get("SWACTORY_IMAGE", "").strip()
 SWACTORY_COMMIT_ID = os.environ.get("SWACTORY_COMMIT_ID", "").strip()
+SWACTORY_GITHUB_REPO = "skissane/swactory"
+SWACTORY_COMMIT_URL_BASE = f"https://github.com/{SWACTORY_GITHUB_REPO}/commit/"
 
 # The token that the controller calls the GitHub API with, or a file to read it
 # from instead. Without one, it doesn't check that repositories exist.
@@ -208,6 +210,7 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                "swactory.core.version.context",
             ],
         },
     },

@@ -44,6 +44,7 @@ h2 { margin: 2rem 0 .5rem; font-size: 1.1rem; }
 .site-header nav a[aria-current] { color: var(--accent); font-weight: 600; }
 .site-header form { display: flex; align-items: center; gap: .75rem; }
 .brand { font-weight: 700; }
+.brand .commit { margin-left: .4rem; color: var(--muted); font-weight: 400; }
 
 main { max-width: 72rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
 .title { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem; margin-bottom: 1rem; }

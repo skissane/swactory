@@ -116,11 +116,12 @@ long-files *args:
 added-strings *args:
     {{ repoutils }} added-strings "$@"
 
-# CI's take-screenshots action runs this with the commit the screenshots are
-# of in SCREENSHOTS_COMMIT_ID, which scripts/screenshots.py reads.
+# The header shows SWACTORY_COMMIT_ID, so it's set to SCREENSHOTS_COMMIT_ID, or
+# HEAD if that's unset; CI's take-screenshots action sets that to a PR's head
+# commit, because on a PR actions/checkout checks out a merge commit.
 # Take the screenshots that `screenshots-post` posts, into the screenshots directory
 screenshots:
-    uv run --group screenshots python scripts/screenshots.py
+    SWACTORY_COMMIT_ID="${SCREENSHOTS_COMMIT_ID:-$(git rev-parse HEAD)}" uv run --group screenshots python scripts/screenshots.py
 
 # Check that the screenshots directory has nothing tracked but a .gitignore that ignores everything else in it
 screenshots-dir-check:
