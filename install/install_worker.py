@@ -82,6 +82,9 @@ SWACTORY_CONTROLLER={controller}
 SWACTORY_WORKER_TOKEN={token}
 # --isolate runs agents in microVMs. --on-host runs them on this machine, with your credentials.
 SWACTORY_WORKER_OPTIONS=--isolate
+# Behind Cloudflare Access, the client ID and secret of a service token that it lets through to /api/worker/.
+#SWACTORY_CF_ACCESS_CLIENT_ID=
+#SWACTORY_CF_ACCESS_CLIENT_SECRET=
 """
 
 
@@ -99,7 +102,8 @@ Description=swactory worker
 
 [Service]
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# Sets SWACTORY_CONTROLLER, SWACTORY_WORKER_TOKEN and SWACTORY_WORKER_OPTIONS.
+# Sets SWACTORY_CONTROLLER, SWACTORY_WORKER_TOKEN and SWACTORY_WORKER_OPTIONS,
+# and any service token for Cloudflare Access.
 EnvironmentFile=%h/.config/swactory/worker.env
 ExecStart={quote(repo_dir / ".venv/bin/swactory")} worker --controller ${{SWACTORY_CONTROLLER}} $SWACTORY_WORKER_OPTIONS
 # Signals only the worker, which stops repoutils with SIGINT. SIGTERM would

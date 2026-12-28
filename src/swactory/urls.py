@@ -1,7 +1,7 @@
 """The project's URLs."""
 
 from django.contrib import admin
-from django.contrib.auth.views import LoginView, LogoutView
+from django.contrib.auth.views import LoginView
 from django.urls import URLPattern, URLResolver, path
 
 from swactory.api import api
@@ -23,7 +23,9 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path("workers/", views.workers, name="workers"),
     path("healthz/", healthz, name="healthz"),
     path("login/", LoginView.as_view(redirect_authenticated_user=True), name="login"),
-    path("logout/", LogoutView.as_view(), name="logout"),
+    path("logout/", views.LogoutView.as_view(), name="logout"),
+    # The admin's own logout would leave Cloudflare Access to log the person straight back in.
+    path("admin/logout/", views.LogoutView.as_view()),
     path("admin/", admin.site.urls),
     path("api/", api.urls),
 ]

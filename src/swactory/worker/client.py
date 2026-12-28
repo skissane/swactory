@@ -37,6 +37,13 @@ class Ending(NamedTuple):
     result: str
 
 
+class ServiceToken(NamedTuple):
+    """A Cloudflare Access service token, which Cloudflare Access lets through instead of a person who has logged in."""
+
+    client_id: str
+    client_secret: str
+
+
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
     """Fails on a redirect, as following one would send the token to wherever it points."""
 
@@ -48,9 +55,12 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 class Controller:
     """The controller at url."""
 
-    def __init__(self, url: str, token: str) -> None:
+    def __init__(self, url: str, token: str, service_token: ServiceToken | None = None) -> None:
         self._url = url.rstrip("/")
-        self._token = token
+        self._headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        if service_token is not None:
+            self._headers["CF-Access-Client-Id"] = service_token.client_id
+            self._headers["CF-Access-Client-Secret"] = service_token.client_secret
         self._opener = urllib.request.build_opener(_NoRedirects)
 
     def heartbeat(self) -> str:
@@ -75,7 +85,7 @@ class Controller:
         request = urllib.request.Request(
             f"{self._url}/api/worker/{path}",
             json.dumps(body).encode(),
-            {"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"},
+            self._headers,
         )
         try:
             with self._opener.open(request, timeout=TIMEOUT) as response:
@@ -85,6 +95,12 @@ class Controller:
                 detail = f"HTTP {e.code}: {e.read(500).decode(errors='replace')}"
             if e.code == 401:
                 raise TokenError("The controller doesn't accept this worker's token.") from e
+            if e.code in (302, 303) and "/cdn-cgi/access/login" in e.headers.get("Location", ""):
+                # Cloudflare Access sends whatever it doesn't let through to its login page.
+                raise CallError(
+                    "Cloudflare Access didn't let this worker through: check its service token, and the controller's"
+                    " Cloudflare Access application and policy for /api/worker/."
+                ) from e
             # Any other error may come from a proxy while the controller is down.
             if e.code in (409, 413, 422):
                 raise RefusedError(detail) from e

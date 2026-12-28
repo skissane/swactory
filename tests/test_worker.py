@@ -104,6 +104,7 @@ def log(job: Job) -> list[str]:
 
 def test_success(start: Start, store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(process.TOKEN_VARIABLE, "secret")
+    monkeypatch.setenv(process.CF_ACCESS_CLIENT_SECRET_VARIABLE, "secret")
     job = submit("m", effort="high")
     start()
     wait_for(lambda: status(job) == "succeeded")

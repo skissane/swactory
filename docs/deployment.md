@@ -32,6 +32,7 @@ These options change a setting, and a later run keeps it until you give the opti
 
 - `--github-token=TOKEN` lets the controller check that repositories exist, as the [README](../README.md#how-it-works) describes.
 - `--public-hosts=HOSTS` names the hosts that [an HTTPS proxy](#https) serves it at.
+- `--cf-access-team=DOMAIN` and `--cf-access-aud=AUD` log people in [through Cloudflare Access](#cloudflare-tunnel-and-access).
 
 To change the port, edit `SWACTORY_WEB_PORT` in the settings and run `sudo systemctl restart swactory`.
 
@@ -81,6 +82,49 @@ sudo ./install/install.py --public-hosts=swactory.example.com
 
 Anyone who can log in can run agents on your repositories, so keep the site on a private network or behind another login where you can.
 Workers must still get through any login that you put in front of `/api/worker/`.
+
+### Cloudflare Tunnel and Access
+
+A [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/) needs no open port and no certificate on the controller's machine.
+Give the tunnel a public hostname, such as `swactory.example.com`, whose service is `http://localhost:8387`, and tell the controller its name with `--public-hosts`, as above.
+
+Put a Cloudflare Access application in front of that hostname, with a policy that allows only you.
+Then swactory can log you in when Access has, so that you don't log in twice.
+Give the installer your team domain and the application's AUD tag, which its Overview shows:
+
+```sh
+sudo ./install/install.py --public-hosts=swactory.example.com \
+    --cf-access-team=https://example.cloudflareaccess.com --cf-access-aud=AUD
+```
+
+It logs in the active user whose email address is the one that you logged in to Access with, and never creates one.
+The installer's `admin` user has no email address, so give it yours, here or on the admin's Users page:
+
+```sh
+sudo docker exec swactory-web-1 python manage.py shell -c \
+    "from django.contrib.auth.models import User; User.objects.filter(username='admin').update(email='you@example.com')"
+```
+
+Logging out of swactory logs you out of Access too, as Access would otherwise log you straight back in.
+If you still see the login page, the controller's log has a line that starts with `cf-access:` and says why.
+
+Workers can't log in to Access with a browser, so give them a [service token](https://developers.cloudflare.com/cloudflare-one/identity/service-tokens/) instead:
+
+1. Make a service token in Zero Trust, under Access, Service credentials, and keep its client secret, which it shows once.
+2. Add an Access application for the path `swactory.example.com/api/worker`, with a Service Auth policy that includes that token.
+   Access uses the application with the longest matching path, so this one alone guards `/api/worker/`.
+3. If the tunnel's hostname checks Access tokens, as "Protect with Access" does, add this application's AUD tag there too.
+4. Add the token to each worker's `~/.config/swactory/worker.env`, and run `systemctl --user restart swactory-worker`:
+
+   ```sh
+   SWACTORY_CF_ACCESS_CLIENT_ID=0123456789abcdef.access
+   SWACTORY_CF_ACCESS_CLIENT_SECRET=the-client-secret
+   ```
+
+The worker sends the token with each call, and still needs its own token, which the controller checks.
+The token's client secret, like the worker's token, is kept from repoutils and its agents.
+A Bypass policy for `/api/worker/` would also let workers through, but would open that path to the internet, with only workers' tokens to protect it.
+Access sends no token for a bypassed request either, so a tunnel that checks them refuses it.
 
 ## A worker
 
@@ -207,6 +251,7 @@ The commit in a backup's name is the one that was being upgraded to.
 - `journalctl CONTAINER_NAME=swactory-migrate-1` has the log of the last upgrade of the database.
 - **Bad Request (400)** means that `--public-hosts` lacks the name in the browser's address bar.
 - **CSRF verification failed** usually means that the proxy doesn't set `X-Forwarded-Proto`.
+- **Cloudflare Access didn't let this worker through**, in a worker's log, means that its service token is missing or wrong, or that no Service Auth policy lets it through.
 - **A job that stays queued** needs a connected worker, and its repository in a portfolio.
 - **A lost job** means that its worker stopped reporting.
   Check GitHub before you submit it again, as `implement-issue` may already have opened its pull request.

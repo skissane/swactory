@@ -336,6 +336,8 @@ def test_build_env_knows_every_key() -> None:
             FakeSystem(),
             existing=None,
             public_hosts=None,
+            cf_access_team=None,
+            cf_access_aud=None,
             github_token=None,
             image="swactory:test",
             data_dir=Path("/var/opt/swactory/db"),
@@ -894,6 +896,36 @@ def test_github_token(tmp_path: Path) -> None:
     status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--github-token=test-token")
     assert status == 0
     assert "test-token" not in stdout + stderr
+
+
+def test_dry_run_cf_access() -> None:
+    args = ("--cf-access-team=Team.cloudflareaccess.com", "--cf-access-aud=abc123")
+    status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), *args)
+    assert status == 0, stderr
+    values = env_values(stdout)
+    assert values["SWACTORY_CF_ACCESS_TEAM_DOMAIN"] == "https://team.cloudflareaccess.com"
+    assert values["SWACTORY_CF_ACCESS_AUD"] == "abc123"
+    env = (
+        existing_env()
+        + "SWACTORY_CF_ACCESS_TEAM_DOMAIN=https://team.cloudflareaccess.com\nSWACTORY_CF_ACCESS_AUD=abc123\n"
+    )
+    # Kept on upgrades, and removed when given empty.
+    status, stdout, stderr = dry_run(FakeSystem(env_file=env))
+    assert env_values(stdout)["SWACTORY_CF_ACCESS_AUD"] == "abc123"
+    status, stdout, stderr = dry_run(FakeSystem(env_file=env), "--cf-access-team=", "--cf-access-aud=")
+    assert status == 0, stderr
+    assert "SWACTORY_CF_ACCESS_TEAM_DOMAIN" not in env_values(stdout)
+    assert "SWACTORY_CF_ACCESS_AUD" not in env_values(stdout)
+
+
+def test_parse_cf_access() -> None:
+    assert install.parse_cf_access_team("https://team.cloudflareaccess.com/") == "https://team.cloudflareaccess.com"
+    assert not install.parse_cf_access_team(" ")
+    with pytest.raises(install.InstallError, match="not a Cloudflare Access team domain"):
+        install.parse_cf_access_team("http://team.cloudflareaccess.com")
+    assert install.parse_cf_access_aud(" abc ") == "abc"
+    with pytest.raises(install.InstallError, match="whitespace"):
+        install.parse_cf_access_aud("a b")
 
 
 def test_parse_github_token() -> None:

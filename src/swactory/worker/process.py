@@ -14,6 +14,10 @@ from swactory.worker.store import Process
 
 # Not for repoutils, nor for the agent it runs.
 TOKEN_VARIABLE = "SWACTORY_WORKER_TOKEN"
+# The Cloudflare Access service token that gets the worker through to a controller behind Cloudflare Access.
+CF_ACCESS_CLIENT_ID_VARIABLE = "SWACTORY_CF_ACCESS_CLIENT_ID"
+CF_ACCESS_CLIENT_SECRET_VARIABLE = "SWACTORY_CF_ACCESS_CLIENT_SECRET"
+_SECRET_VARIABLES = frozenset({TOKEN_VARIABLE, CF_ACCESS_CLIENT_SECRET_VARIABLE})
 
 # The commands that a worker runs, and whether each takes a pull request. repoutils has others, which it won't.
 _COMMANDS = {"plan-issue": False, "implement-issue": False, "review-pr": True}
@@ -92,7 +96,7 @@ class Command:
     """A running repoutils command, which gives each line of its standard error to on_line."""
 
     def __init__(self, args: Sequence[str], on_line: Callable[[str], None]) -> None:
-        env = {name: value for name, value in os.environ.items() if name != TOKEN_VARIABLE}
+        env = {name: value for name, value in os.environ.items() if name not in _SECRET_VARIABLES}
         # In a session of its own, so that Ctrl-C in the worker's terminal reaches only the worker.
         self._process = subprocess.Popen(
             args,

@@ -49,6 +49,7 @@ Workers don't use this token, so a worker's own login must be able to see the re
 The home page lists the jobs, and links to the form that submits one.
 A job's page follows its log while it runs, and can cancel it.
 Every page needs a login, except the login page itself and `/healthz/`.
+Behind Cloudflare Access, it can log people in automatically, as [the deployment guide](docs/deployment.md#cloudflare-tunnel-and-access) describes.
 
 A worker calls the API under `/api/worker/` with its own token, which you make in the admin, or with this command:
 
