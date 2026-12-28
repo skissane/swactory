@@ -19,6 +19,7 @@ A software factory: a web controller and workers that run coding agents on GitHu
   Only `jobs.py` there may make a job or change its status, so that every change is checked.
   `github.py` there calls the GitHub API, which must never happen in a transaction, as that stops every other write.
   `worker_api.py` there is the API that workers call, with the tokens of `worker_tokens.py`.
+  `admin_site.py` there is the admin site, which `src/swactory/apps.py` installs in place of Django's.
   `views.py` there has the pages, which poll for changes with htmx, a copy of which is in `static/core/vendor/`.
   Log lines and results come from agents and GitHub, so never mark them as safe in a template.
 - `src/swactory/worker/` is the `swactory worker` command, which uses nothing from Django or from `core`.

@@ -3,6 +3,8 @@ from django.test import Client
 from django.urls import reverse
 from pytest_django.fixtures import Settings
 
+from swactory.core.admin_site import build_site_header
+
 SHA = "0123456789abcdef0123456789abcdef01234567"
 LINK = f'href="https://github.com/skissane/swactory/commit/{SHA}"'
 
@@ -40,3 +42,24 @@ def test_shows_no_commit_when_it_isnt_known(client: Client, user: User) -> None:
     client.force_login(user)
     html = header(client, "index")
     assert "commit" not in html
+
+
+def test_admin_shows_the_commit_linked_to_github(client: Client, db: None, settings: Settings) -> None:
+    settings.SWACTORY_COMMIT_ID = SHA
+    client.force_login(User.objects.create_superuser("admin", password="a password only for the tests"))
+    html = header(client, "admin:index")
+    assert LINK in html
+    assert ">0123456</a></code>" in html
+
+
+def test_admin_shows_no_commit_when_it_isnt_known(client: Client, db: None) -> None:
+    client.force_login(User.objects.create_superuser("admin", password="a password only for the tests"))
+    html = header(client, "admin:index")
+    assert "swactory</a>" in html
+    assert "<code" not in html
+
+
+def test_admin_header_without_a_link() -> None:
+    assert build_site_header(sha=SHA, link=False) == (
+        f'swactory <code style="color: var(--header-branding-color);" title="{SHA}">0123456</code>'
+    )

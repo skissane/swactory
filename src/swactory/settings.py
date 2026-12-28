@@ -157,7 +157,7 @@ SWACTORY_GITHUB_TOKEN = (
 SWACTORY_GITHUB_CLIENT_ID = os.environ.get("SWACTORY_GITHUB_CLIENT_ID", "").strip()
 
 INSTALLED_APPS = [
-    "django.contrib.admin",
+    "swactory.apps.SwactoryAdminConfig",
     "django.contrib.auth",
     "django.contrib.contenttypes",
     "django.contrib.sessions",
