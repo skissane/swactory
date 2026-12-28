@@ -92,3 +92,31 @@ def test_secret_key_write_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(settings, "_write_new_file_private", fail)
     with pytest.raises(ImproperlyConfigured, match="Could not write"):
         settings._secret_key(tmp_path / "secret_key")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("", ""),
+        ("https://Team.cloudflareaccess.com/", "https://team.cloudflareaccess.com"),
+        ("team.cloudflareaccess.com", "https://team.cloudflareaccess.com"),
+    ],
+)
+def test_cf_access_team_domain(monkeypatch: pytest.MonkeyPatch, value: str, expected: str) -> None:
+    monkeypatch.setenv("SWACTORY_TEST_TEAM", value)
+    assert settings._env_cf_access_team_domain("SWACTORY_TEST_TEAM") == expected
+
+
+@pytest.mark.parametrize("value", ["http://team.cloudflareaccess.com", "https://team.cloudflareaccess.com/path"])
+def test_cf_access_team_domain_invalid(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("SWACTORY_TEST_TEAM", value)
+    with pytest.raises(ImproperlyConfigured, match="Cloudflare Access team domain"):
+        settings._env_cf_access_team_domain("SWACTORY_TEST_TEAM")
+
+
+def test_cf_access_aud(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SWACTORY_TEST_AUD", " abc123 ")
+    assert settings._env_cf_access_aud("SWACTORY_TEST_AUD") == "abc123"
+    monkeypatch.setenv("SWACTORY_TEST_AUD", "abc 123")
+    with pytest.raises(ImproperlyConfigured, match="whitespace"):
+        settings._env_cf_access_aud("SWACTORY_TEST_AUD")

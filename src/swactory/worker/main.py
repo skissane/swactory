@@ -13,8 +13,8 @@ import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
-from swactory.worker.client import CallError, Controller, RefusedError, TokenError
-from swactory.worker.process import TOKEN_VARIABLE
+from swactory.worker.client import CallError, Controller, RefusedError, ServiceToken, TokenError
+from swactory.worker.process import CF_ACCESS_CLIENT_ID_VARIABLE, CF_ACCESS_CLIENT_SECRET_VARIABLE, TOKEN_VARIABLE
 from swactory.worker.runner import Backoff, Runner, Settings, Stop
 from swactory.worker.store import InUseError, Store, StoredJob
 
@@ -99,7 +99,11 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="swactory worker",
         description="Run the controller's jobs on this machine, with repoutils.",
-        epilog=f"The worker's token comes from --token-file, or else from ${TOKEN_VARIABLE}.",
+        epilog=(
+            f"The worker's token comes from --token-file, or else from ${TOKEN_VARIABLE}."
+            f" Behind Cloudflare Access, set ${CF_ACCESS_CLIENT_ID_VARIABLE} and ${CF_ACCESS_CLIENT_SECRET_VARIABLE}"
+            " to a service token's."
+        ),
     )
     parser.add_argument("--controller", metavar="URL", required=True, help="the controller's URL")
     parser.add_argument("--token-file", metavar="FILE", type=Path, help="a file that holds the worker's token")
@@ -138,6 +142,15 @@ def _read_token(file: Path | None) -> str:
     return token.strip()
 
 
+def _service_token() -> ServiceToken | None:
+    """The Cloudflare Access service token in the environment, if any; ValueError if it's only half there."""
+    client_id = os.environ.get(CF_ACCESS_CLIENT_ID_VARIABLE, "").strip()
+    client_secret = os.environ.get(CF_ACCESS_CLIENT_SECRET_VARIABLE, "").strip()
+    if bool(client_id) != bool(client_secret):
+        raise ValueError(f"Set both {CF_ACCESS_CLIENT_ID_VARIABLE} and {CF_ACCESS_CLIENT_SECRET_VARIABLE}, or neither.")
+    return ServiceToken(client_id, client_secret) if client_id else None
+
+
 def main(argv: list[str]) -> int:
     args = _parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stderr)
@@ -149,7 +162,12 @@ def main(argv: list[str]) -> int:
     if not token:
         logger.error("There's no token: give --token-file, or set %s.", TOKEN_VARIABLE)
         return 1
-    controller = Controller(args.controller, token)
+    try:
+        service_token = _service_token()
+    except ValueError as e:
+        logger.error("%s", e)
+        return 1
+    controller = Controller(args.controller, token, service_token)
     try:
         logger.info("Connected to %s as %s.", args.controller, controller.heartbeat())
     except (TokenError, RefusedError) as e:

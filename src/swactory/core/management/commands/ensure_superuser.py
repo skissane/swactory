@@ -12,6 +12,10 @@ random password is generated and printed.
 
 If the user exists, ``is_active``, ``is_staff`` and ``is_superuser`` are set if
 any is off. Its password is left alone.
+
+Its email address is ``--email``, else ``$SWACTORY_ADMIN_EMAIL`` (stripped),
+which install.py's ``--admin-email`` sets, so that Cloudflare Access can log
+the user in. Either one also sets it on a user that exists already.
 """
 
 import os
@@ -33,13 +37,13 @@ class Command(BaseCommand):
         parser.add_argument(
             "--username", default=DEFAULT_USERNAME, help=f"Username of the superuser (default: {DEFAULT_USERNAME})."
         )
-        parser.add_argument("--email", default="", help="Email address (only used when creating a new user).")
+        parser.add_argument("--email", default="", help="Email address (default: $SWACTORY_ADMIN_EMAIL).")
 
     @override
     def handle(self, *args: Any, **options: Any) -> None:
         User = get_user_model()
         username = options["username"]
-        email = options["email"]
+        email = options["email"].strip() or os.environ.get("SWACTORY_ADMIN_EMAIL", "").strip()
 
         try:
             user = User.objects.get(**{User.USERNAME_FIELD: username})
@@ -62,6 +66,10 @@ class Command(BaseCommand):
             user.is_superuser = True
             user.save()
             self.stdout.write(f"Repaired superuser '{username}'.")
+        if email and user.email != email:
+            user.email = email
+            user.save(update_fields=["email"])
+            self.stdout.write(f"Set the email address of '{username}' to {email}.")
 
 
 def _initial_password() -> tuple[str, str] | None:

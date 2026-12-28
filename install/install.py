@@ -99,6 +99,9 @@ PASSWORD_KEY = "SWACTORY_INITIAL_ADMIN_PASSWORD"
 
 # Optional: set only by their flags, then kept.
 PUBLIC_HOSTS_KEY = "SWACTORY_PUBLIC_HOSTS"
+CF_ACCESS_TEAM_KEY = "SWACTORY_CF_ACCESS_TEAM_DOMAIN"
+CF_ACCESS_AUD_KEY = "SWACTORY_CF_ACCESS_AUD"
+ADMIN_EMAIL_KEY = "SWACTORY_ADMIN_EMAIL"
 GITHUB_TOKEN_KEY = "SWACTORY_GITHUB_TOKEN"
 
 # One hostname, as settings.py accepts it.
@@ -139,7 +142,15 @@ def render_env_file(values: Mapping[str, str]) -> str:
         "# swactory's settings for this host, written by install.py.",
         "# Kept on later runs; see compose/example.env.",
     ]
-    ordered = (*ENV_KEYS, PUBLIC_HOSTS_KEY, GITHUB_TOKEN_KEY, PASSWORD_KEY)
+    ordered = (
+        *ENV_KEYS,
+        PUBLIC_HOSTS_KEY,
+        CF_ACCESS_TEAM_KEY,
+        CF_ACCESS_AUD_KEY,
+        ADMIN_EMAIL_KEY,
+        GITHUB_TOKEN_KEY,
+        PASSWORD_KEY,
+    )
     known = [key for key in ordered if key in values]
     extra = sorted(key for key in values if key not in ordered)
     lines.extend(f"{key}={values[key]}" for key in [*known, *extra])
@@ -439,6 +450,34 @@ def parse_public_hosts(text: str) -> str:
     return ",".join(hosts)
 
 
+def parse_cf_access_team(text: str) -> str:
+    """``--cf-access-team``'s Cloudflare Access team domain, as ``https://<host>``."""
+    value = text.strip()
+    if not value:
+        return ""
+    scheme, sep, rest = value.partition("://")
+    host = (rest if sep else value).removesuffix("/")
+    if (sep and scheme.lower() != "https") or not HOSTNAME.fullmatch(host):
+        raise InstallError(f"--cf-access-team: {value}: not a Cloudflare Access team domain")
+    return f"https://{host.lower()}"
+
+
+def parse_cf_access_aud(text: str) -> str:
+    """``--cf-access-aud``'s AUD tag of a Cloudflare Access application."""
+    value = text.strip()
+    if any(char.isspace() for char in value):
+        raise InstallError(f"--cf-access-aud: {value}: must not contain whitespace")
+    return value
+
+
+def parse_admin_email(text: str) -> str:
+    """``--admin-email``'s email address, checked so that it can't break the env file."""
+    value = text.strip()
+    if value and not re.fullmatch(r"[^\s@=#\"'$\\]+@[A-Za-z0-9.-]+", value):
+        raise InstallError(f"--admin-email: {value}: not an email address")
+    return value
+
+
 def parse_github_token(text: str) -> str:
     """``--github-token``'s token, checked so that it can't break the env file."""
     token = text.strip()
@@ -457,6 +496,9 @@ def build_env(
     *,
     existing: Mapping[str, str] | None,
     public_hosts: str | None,
+    cf_access_team: str | None,
+    cf_access_aud: str | None,
+    admin_email: str | None,
     github_token: str | None,
     image: str,
     data_dir: Path,
@@ -492,6 +534,9 @@ def build_env(
                 raise AssertionError(key)
     for key, given, parser in (
         (PUBLIC_HOSTS_KEY, public_hosts, parse_public_hosts),
+        (CF_ACCESS_TEAM_KEY, cf_access_team, parse_cf_access_team),
+        (CF_ACCESS_AUD_KEY, cf_access_aud, parse_cf_access_aud),
+        (ADMIN_EMAIL_KEY, admin_email, parse_admin_email),
         (GITHUB_TOKEN_KEY, github_token, parse_github_token),
     ):
         setting = previous.get(key, "") if given is None else parser(given)
@@ -512,6 +557,24 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         "--public-hosts",
         metavar="HOSTS",
         help="comma-separated hostnames an HTTPS proxy also serves the UI at, kept until given again ('' for none)",
+    )
+    parser.add_argument(
+        "--cf-access-team",
+        metavar="DOMAIN",
+        help=(
+            "the Cloudflare Access team domain (such as https://example.cloudflareaccess.com) to log people in from,"
+            " kept until given again ('' for none)"
+        ),
+    )
+    parser.add_argument(
+        "--cf-access-aud",
+        metavar="AUD",
+        help="the AUD tag of that Cloudflare Access application, kept until given again ('' for none)",
+    )
+    parser.add_argument(
+        "--admin-email",
+        metavar="EMAIL",
+        help="the admin user's email address, for Cloudflare Access, kept until given again ('' for none)",
     )
     parser.add_argument(
         "--github-token",
@@ -578,6 +641,9 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         system,
         existing=existing,
         public_hosts=args.public_hosts,
+        cf_access_team=args.cf_access_team,
+        cf_access_aud=args.cf_access_aud,
+        admin_email=args.admin_email,
         github_token=args.github_token,
         image=image,
         data_dir=paths.data_dir,

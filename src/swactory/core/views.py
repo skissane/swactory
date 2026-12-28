@@ -1,9 +1,10 @@
 """The app's pages, which any user who has logged in can use."""
 
 from contextlib import suppress
-from typing import Any
+from typing import Any, override
 
 from django.conf import settings
+from django.contrib.auth import views as auth_views
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
 from django.core.paginator import Paginator
@@ -12,13 +13,24 @@ from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST, require_safe
 
-from swactory.core import github, jobs
+from swactory.core import cf_access, github, jobs
 from swactory.core.forms import JobForm, PortfolioForm
 from swactory.core.models import Job, LogLine, Portfolio, Worker
 
 JOBS_PER_PAGE = 50
 # The most log lines in a job's page, which starts with the last ones, and in each update to it.
 MAX_LOG_LINES = 1_000
+
+
+class LogoutView(auth_views.LogoutView):
+    """Logs out, and out of Cloudflare Access too if that logged the person in, as it otherwise would again."""
+
+    @override
+    def post(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        response = super().post(request, *args, **kwargs)
+        if cf_access.is_enabled() and request.headers.get(cf_access.HEADER_NAME):
+            return redirect(cf_access.LOGOUT_URL)
+        return response
 
 
 @require_safe

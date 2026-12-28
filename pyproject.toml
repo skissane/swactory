@@ -8,6 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Simon Kissane", email = "skissane@gmail.com" }]
 readme = "README.md"
 dependencies = [
+    "cryptography>=51.0.1",
     "django>=6.1.4",
     "django-ninja>=1.8.0",
     "django-stubs-ext>=6.1.3",

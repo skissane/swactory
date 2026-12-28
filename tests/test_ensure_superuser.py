@@ -16,6 +16,7 @@ def _run() -> str:
 def _no_initial_password(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SWACTORY_INITIAL_ADMIN_PASSWORD", raising=False)
     monkeypatch.delenv("SWACTORY_INITIAL_ADMIN_PASSWORD_FILE", raising=False)
+    monkeypatch.delenv("SWACTORY_ADMIN_EMAIL", raising=False)
 
 
 @pytest.mark.django_db
@@ -65,3 +66,17 @@ def test_repairs_existing_user_and_keeps_password() -> None:
 def test_leaves_healthy_superuser_alone() -> None:
     User.objects.create_superuser(username="admin", password="kept")
     assert _run() == ""
+
+
+@pytest.mark.django_db
+def test_sets_the_email_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SWACTORY_ADMIN_EMAIL", " you@example.com ")
+    _run()
+    assert User.objects.get(username="admin").email == "you@example.com"
+    # Kept as it is when the variable isn't set, and changed on an existing user when it is.
+    monkeypatch.delenv("SWACTORY_ADMIN_EMAIL")
+    assert "email" not in _run()
+    assert User.objects.get(username="admin").email == "you@example.com"
+    monkeypatch.setenv("SWACTORY_ADMIN_EMAIL", "other@example.com")
+    assert "Set the email address of 'admin' to other@example.com." in _run()
+    assert User.objects.get(username="admin").email == "other@example.com"

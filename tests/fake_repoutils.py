@@ -35,7 +35,9 @@ def main() -> int:
     if model == "leak":
         # Something that outlives it, with its output still open.
         subprocess.Popen(["sleep", "60"])
-    print(json.dumps({"args": sys.argv[1:], "token": "SWACTORY_WORKER_TOKEN" in os.environ, "stdin": sys.stdin.read()}))
+    secrets = ("SWACTORY_WORKER_TOKEN", "SWACTORY_CF_ACCESS_CLIENT_SECRET")
+    token = any(name in os.environ for name in secrets)
+    print(json.dumps({"args": sys.argv[1:], "token": token, "stdin": sys.stdin.read()}))
     return 0
 
 

@@ -9,8 +9,8 @@ import pytest
 
 from swactory.cli import main as cli
 from swactory.worker import main
-from swactory.worker.client import CallError, Controller, RefusedError, TokenError
-from swactory.worker.process import TOKEN_VARIABLE
+from swactory.worker.client import CallError, Controller, RefusedError, ServiceToken, TokenError
+from swactory.worker.process import CF_ACCESS_CLIENT_ID_VARIABLE, CF_ACCESS_CLIENT_SECRET_VARIABLE, TOKEN_VARIABLE
 from swactory.worker.store import Store
 
 ARGS = ["worker", "--isolate", "--repoutils", "true"]
@@ -28,11 +28,13 @@ class Server:
     def __init__(self) -> None:
         self.answer = Answer(200)
         self.paths: list[str] = []
+        self.headers: list[dict[str, str]] = []
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_POST(self) -> None:
                 outer.paths.append(self.path)
+                outer.headers.append({name.lower(): value for name, value in self.headers.items()})
                 self.rfile.read(int(self.headers["Content-Length"]))
                 self.send_response(outer.answer.status)
                 if outer.answer.location is not None:
@@ -94,6 +96,24 @@ def test_a_redirect_isnt_followed(server: Server) -> None:
     assert server.paths == ["/api/worker/heartbeat"]
 
 
+def test_a_service_token_is_sent(server: Server) -> None:
+    server.answer = Answer(200, b'{"name": "w"}')
+    Controller(server.url, "token", ServiceToken("id.access", "secret")).heartbeat()
+    Controller(server.url, "token").heartbeat()
+    with_token, without = server.headers
+    assert with_token["authorization"] == "Bearer token"
+    assert with_token["cf-access-client-id"] == "id.access"
+    assert with_token["cf-access-client-secret"] == "secret"
+    assert "cf-access-client-id" not in without
+    assert "cf-access-client-secret" not in without
+
+
+def test_cloudflare_access_sends_the_worker_to_its_login_page(server: Server) -> None:
+    server.answer = Answer(302, location="https://team.cloudflareaccess.com/cdn-cgi/access/login/swactory.example.com")
+    with pytest.raises(CallError, match="Cloudflare Access didn't let this worker through"):
+        Controller(server.url, "token").heartbeat()
+
+
 def test_an_unreachable_controller() -> None:
     with pytest.raises(CallError):
         # Nothing can listen on port 0.
@@ -124,6 +144,19 @@ def test_no_token(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert server.paths == []
 
 
+@pytest.mark.parametrize("variable", [CF_ACCESS_CLIENT_ID_VARIABLE, CF_ACCESS_CLIENT_SECRET_VARIABLE])
+def test_half_a_service_token(
+    server: Server, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, variable: str
+) -> None:
+    monkeypatch.setenv(TOKEN_VARIABLE, "token")
+    monkeypatch.delenv(CF_ACCESS_CLIENT_ID_VARIABLE, raising=False)
+    monkeypatch.delenv(CF_ACCESS_CLIENT_SECRET_VARIABLE, raising=False)
+    monkeypatch.setenv(variable, "value")
+    assert cli([*ARGS, "--controller", server.url]) == 1
+    assert "or neither" in caplog.text
+    assert server.paths == []
+
+
 def test_a_refused_token(server: Server, tmp_path: Path) -> None:
     (tmp_path / "token").write_text("token\n")
     server.answer = Answer(401)
@@ -133,6 +166,8 @@ def test_a_refused_token(server: Server, tmp_path: Path) -> None:
 def test_running(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The worker starts though the controller is down, and stops on a signal. Only one can use a directory."""
     monkeypatch.setenv(TOKEN_VARIABLE, "token")
+    monkeypatch.setenv(CF_ACCESS_CLIENT_ID_VARIABLE, "id.access")
+    monkeypatch.setenv(CF_ACCESS_CLIENT_SECRET_VARIABLE, "secret")
     server.answer = Answer(502)
     args = [*ARGS, "--controller", server.url, "--directory", str(tmp_path), "--jobs", "3"]
     used: list[object] = []
@@ -148,3 +183,4 @@ def test_running(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     store.close()
     assert cli(args) == 0
     assert used == [3, 3]
+    assert server.headers[0]["cf-access-client-id"] == "id.access"

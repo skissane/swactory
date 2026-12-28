@@ -104,6 +104,7 @@ def log(job: Job) -> list[str]:
 
 def test_success(start: Start, store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(process.TOKEN_VARIABLE, "secret")
+    monkeypatch.setenv(process.CF_ACCESS_CLIENT_SECRET_VARIABLE, "secret")
     job = submit("m", effort="high")
     start()
     wait_for(lambda: status(job) == "succeeded")
@@ -178,7 +179,8 @@ def test_an_outage(start: Start, controller: Switchable, store: Store) -> None:
     controller.down = False
     wait_for(lambda: status(job) == "running")
     controller.down = True
-    wait_for(lambda: store.jobs()[0].ended)
+    # The controller marks the job running before the worker has stored it.
+    wait_for(lambda: (stored := store.jobs()) and stored[0].ended)
     assert status(job) == "running"
     controller.down = False
     wait_for(lambda: status(job) == "succeeded")
