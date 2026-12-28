@@ -1,5 +1,6 @@
 """The app's pages, which any user who has logged in can use."""
 
+import time
 from contextlib import suppress
 from typing import Any, override
 
@@ -11,11 +12,12 @@ from django.core.paginator import Paginator
 from django.db.models import Prefetch
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.views.decorators.http import require_POST, require_safe
 
 from swactory.core import cf_access, github, jobs
 from swactory.core.forms import JobForm, PortfolioForm
-from swactory.core.models import Job, LogLine, Portfolio, Worker
+from swactory.core.models import GitHubLogin, Job, LogLine, Portfolio, Worker
 
 JOBS_PER_PAGE = 50
 # The most log lines in a job's page, which starts with the last ones, and in each update to it.
@@ -150,18 +152,114 @@ def delete_portfolio(request: HttpRequest, portfolio_id: int) -> HttpResponse:
     return redirect("portfolios")
 
 
-@require_safe
-def github_token(request: HttpRequest) -> HttpResponse:
-    """What the controller's GitHub token is, and what GitHub says about it, but never the token itself."""
-    _check_staff(request)
-    context: dict[str, Any] = {
-        "has_token": bool(settings.SWACTORY_GITHUB_TOKEN),
+# Where a staff member's session keeps the sign-in to GitHub that they started, until it ends.
+_SIGN_IN = "github_sign_in"
+
+
+def _pending_sign_in(request: HttpRequest) -> dict[str, Any] | None:
+    """The sign-in that this session started, unless it expired."""
+    pending: dict[str, Any] | None = request.session.get(_SIGN_IN)
+    if pending is not None and pending["expires_at"] <= time.time():
+        del request.session[_SIGN_IN]
+        return None
+    return pending
+
+
+def _github_page(request: HttpRequest, **context: Any) -> HttpResponse:
+    """The GitHub page, with context added."""
+    has_setting = bool(settings.SWACTORY_GITHUB_TOKEN)
+    token = github.token()
+    context = {
+        "has_token": bool(token),
+        "has_setting": has_setting,
         "file": settings.SWACTORY_GITHUB_TOKEN_FILE,
+        "login": None if has_setting else GitHubLogin.objects.select_related("signed_in_by").first(),
+        "can_sign_in": bool(settings.SWACTORY_GITHUB_CLIENT_ID) and not has_setting,
+        "pending": _pending_sign_in(request),
+        **context,
     }
-    if settings.SWACTORY_GITHUB_TOKEN:
+    if token:
         context["kind"] = github.token_kind()
         try:
             context["info"] = github.token_info()
         except github.AccessError as e:
             context["error"] = e
     return render(request, "core/github_token.html", context)
+
+
+@require_safe
+def github_token(request: HttpRequest) -> HttpResponse:
+    """What the controller's GitHub token is, and what GitHub says about it, but never the token itself."""
+    _check_staff(request)
+    return _github_page(request)
+
+
+def _check_can_sign_in(request: HttpRequest) -> None:
+    """Refuse anyone but staff, and refuse to sign in when there's no OAuth App or the setting has a token."""
+    _check_staff(request)
+    if not settings.SWACTORY_GITHUB_CLIENT_ID or settings.SWACTORY_GITHUB_TOKEN:
+        raise PermissionDenied
+
+
+@require_POST
+def github_sign_in(request: HttpRequest) -> HttpResponse:
+    """Start signing the controller in to GitHub, and show the code to enter there."""
+    _check_can_sign_in(request)
+    try:
+        sign_in = github.start_sign_in()
+    except github.AccessError as e:
+        return _github_page(request, sign_in_error=e)
+    request.session[_SIGN_IN] = {
+        "device_code": sign_in.device_code,
+        "user_code": sign_in.user_code,
+        "verification_uri": sign_in.verification_uri,
+        "expires_at": time.time() + sign_in.expires_in,
+        "interval": sign_in.interval,
+    }
+    return redirect("github_token")
+
+
+@require_POST
+def github_sign_in_check(request: HttpRequest) -> HttpResponse:
+    """Ask GitHub whether someone has entered the code yet, for the GitHub page, which asks every few seconds."""
+    _check_can_sign_in(request)
+    if (pending := _pending_sign_in(request)) is None:
+        return _sign_in_ended(request, "The code expired before anyone entered it on GitHub.")
+    try:
+        answer = github.finish_sign_in(pending["device_code"], pending["interval"])
+    except github.AccessError as e:
+        del request.session[_SIGN_IN]
+        return _sign_in_ended(request, str(e))
+    if isinstance(answer, github.Wait):
+        pending["interval"] = answer.interval
+        request.session[_SIGN_IN] = pending
+        return render(request, "core/_github_sign_in.html", {"pending": pending})
+    # LoginRequiredMiddleware lets nobody else through.
+    assert isinstance(request.user, User)
+    GitHubLogin.objects.update_or_create(pk=1, defaults={"token": answer, "signed_in_by": request.user})
+    del request.session[_SIGN_IN]
+    response = HttpResponse()
+    # Has htmx load the whole page, which now shows the token.
+    response["HX-Redirect"] = reverse("github_token")
+    return response
+
+
+def _sign_in_ended(request: HttpRequest, error: str) -> HttpResponse:
+    """The part of the GitHub page that says why the sign-in ended without a token."""
+    return render(request, "core/_github_sign_in.html", {"sign_in_error": error})
+
+
+@require_POST
+def github_sign_in_cancel(request: HttpRequest) -> HttpResponse:
+    """Stop waiting for someone to enter the code, which works on GitHub until it expires, but goes unused."""
+    _check_staff(request)
+    request.session.pop(_SIGN_IN, None)
+    return redirect("github_token")
+
+
+@require_POST
+def github_sign_out(request: HttpRequest) -> HttpResponse:
+    """Forget the token that the controller signed in with. GitHub still has it until someone revokes it there."""
+    _check_staff(request)
+    GitHubLogin.objects.all().delete()
+    return redirect("github_token")

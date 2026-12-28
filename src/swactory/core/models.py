@@ -207,3 +207,22 @@ class LogLine(models.Model):
     @override
     def __str__(self) -> str:
         return self.text
+
+
+class GitHubLogin(models.Model):
+    """The token that staff signed the controller in to GitHub with, of which there's only ever one.
+
+    A token in the SWACTORY_GITHUB_TOKEN setting comes first, as an explicit setting should.
+    """
+
+    # GitHub's OAuth tokens are 40 characters now, but GitHub says to allow for up to 255.
+    token = models.CharField(max_length=255)
+    signed_in_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    signed_in_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(pk=1), name="one_github_login")]
+
+    @override
+    def __str__(self) -> str:
+        return "The controller's GitHub login"

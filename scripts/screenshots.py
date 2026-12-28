@@ -31,7 +31,7 @@ Running the agent in a microVM...
 [agent] 14 passed in 0.82s
 """
 
-# Runs manage.py with a made-up answer about the controller's token, so that nothing calls GitHub.
+# Runs manage.py with made-up answers about the controller's token and its sign-in, so that nothing calls GitHub.
 SERVER = """\
 import sys
 from datetime import UTC, datetime
@@ -47,6 +47,9 @@ info = github.TokenInfo(
     resets=datetime(2030, 1, 1, 12, 45, tzinfo=UTC),
 )
 github.token_info = lambda: info
+sign_in = github.SignIn("only-for-the-screenshots", "WDJB-MJHT", "https://github.com/login/device", 900, 3600)
+github.start_sign_in = lambda: sign_in
+github.finish_sign_in = lambda device_code, interval: github.Wait(interval)
 execute_from_command_line(["manage.py", *sys.argv[1:]])
 """
 
@@ -58,9 +61,10 @@ def add_jobs() -> tuple[int, int]:
     from django.utils import timezone  # noqa: PLC0415
 
     from swactory.core import jobs  # noqa: PLC0415
-    from swactory.core.models import Job, Portfolio, PortfolioRepository, Worker  # noqa: PLC0415
+    from swactory.core.models import GitHubLogin, Job, Portfolio, PortfolioRepository, Worker  # noqa: PLC0415
 
     user = User.objects.create_superuser("simon", password=PASSWORD)
+    GitHubLogin.objects.create(token="gho_only-for-the-screenshots", signed_in_by=user)
     now = timezone.now()
     contents = {"Shop": ["owner/website", "owner/tools", "partner/payments"], "Side projects": ["simon/garden"]}
     for name, repositories in contents.items():
@@ -129,12 +133,16 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     save("08-edit-portfolio")
     page.goto(f"{url}/github/")
     save("09-github")
+    page.get_by_role("button", name="Sign out").click()
+    page.get_by_role("button", name="Sign in to GitHub").click()
+    page.get_by_text("WDJB-MJHT").wait_for()
+    save("10-github-sign-in")
     page.get_by_role("link", name="API", exact=True).click()
     page.locator(".opblock").first.wait_for()
-    save("10-api")
+    save("11-api")
     page.set_viewport_size({"width": 390, "height": 800})
     page.goto(f"{url}/jobs/{running}/")
-    save("11-running-job-phone")
+    save("12-running-job-phone")
 
 
 def wait_for_server(port: int) -> None:
@@ -152,7 +160,7 @@ def main() -> int:
         os.environ.update(
             DJANGO_SETTINGS_MODULE="swactory.settings",
             SWACTORY_DATA_DIR=directory,
-            SWACTORY_GITHUB_TOKEN="ghp_only-for-the-screenshots",
+            SWACTORY_GITHUB_CLIENT_ID="only-for-the-screenshots",
         )
         django.setup()
         call_command("migrate", verbosity=0)

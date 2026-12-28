@@ -51,6 +51,8 @@ services:
       SWACTORY_CF_ACCESS_AUD: ${SWACTORY_CF_ACCESS_AUD:-}
       # Optional token for checking that repositories exist.
       SWACTORY_GITHUB_TOKEN: ${SWACTORY_GITHUB_TOKEN:-}
+      # Optional OAuth App that staff sign the controller in to GitHub with instead.
+      SWACTORY_GITHUB_CLIENT_ID: ${SWACTORY_GITHUB_CLIENT_ID:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8387/healthz/')"]
       interval: 60s

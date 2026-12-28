@@ -91,6 +91,7 @@ dl.facts-list { display: grid; grid-template-columns: max-content 1fr; gap: .6re
 .facts-list dt { line-height: 1.75; }
 code { font: .9em var(--mono); }
 .note { margin: 1rem 0 0; }
+.user-code { margin: .5rem 0; font: 600 2rem var(--mono); letter-spacing: .1em; user-select: all; }
 
 .log, .result {
     margin: 0;

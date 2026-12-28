@@ -340,6 +340,7 @@ def test_build_env_knows_every_key() -> None:
             cf_access_aud=None,
             admin_email=None,
             github_token=None,
+            github_client_id=None,
             image="swactory:test",
             data_dir=Path("/var/opt/swactory/db"),
             upgrade_dir=Path("/var/opt/swactory/upgrade"),
@@ -897,6 +898,29 @@ def test_github_token(tmp_path: Path) -> None:
     status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--github-token=test-token")
     assert status == 0
     assert "test-token" not in stdout + stderr
+
+
+def test_github_client_id(tmp_path: Path) -> None:
+    where = paths(tmp_path)
+    system = FakeSystem(files=True, images=IMAGES)
+    for args in (["--github-client-id=Ov23liExample"], [], ["--github-client-id="]):
+        status, stdout, stderr = run_main(system, where, "--yes", *args)
+        assert status == 0, stderr
+        values = install.parse_env_file(where.env_file.read_text())
+        expected = None if args == ["--github-client-id="] else "Ov23liExample"
+        assert values.get("SWACTORY_GITHUB_CLIENT_ID") == expected
+        assert "Ov23liExample" not in stdout + stderr
+    status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--github-client-id=Ov23liExample")
+    assert status == 0
+    assert "Ov23liExample" not in stdout + stderr
+    assert env_values(stdout)["SWACTORY_GITHUB_CLIENT_ID"] == "<redacted>"
+
+
+def test_parse_github_client_id() -> None:
+    assert install.parse_github_client_id(" Ov23li.ab-c_1 ") == "Ov23li.ab-c_1"
+    assert not install.parse_github_client_id("")
+    with pytest.raises(install.InstallError, match="invalid client ID format"):
+        install.parse_github_client_id("a=b")
 
 
 def test_dry_run_cf_access() -> None:

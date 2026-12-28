@@ -32,7 +32,10 @@
                 </dd>
                 <dt>Read from</dt>
                 <dd>
-                    {% if file %}
+                    {% if not has_setting %}
+                        Signed in here{% if login.signed_in_by %} by {{ login.signed_in_by }}{% endif %},
+                        {% include "core/_time.html" with time=login.signed_in_at %}
+                    {% elif file %}
                         The file <code>{{ file }}</code>
                     {% else %}
                         The environment variable <code>SWACTORY_GITHUB_TOKEN</code>
@@ -72,12 +75,24 @@
                     {% endif %}
                 {% endif %}
             </dl>
+            {% if not has_setting %}
+                <form class="note" method="post" action="{% url 'github_sign_out' %}">
+                    {% csrf_token %}
+                    <button class="danger" type="submit">Sign out</button>
+                    <span class="muted">This forgets the token. To revoke it too, remove swactory from your <a href="https://github.com/settings/applications">authorized OAuth Apps</a> on GitHub.</span>
+                </form>
+            {% endif %}
         </section>
+    {% elif can_sign_in %}
+        <p class="empty">The controller has no token, so it checks only that a repository's name looks right.</p>
+        {% include "core/_github_sign_in.html" %}
     {% else %}
         <p class="empty">
             The controller has no token, so it checks only that a repository's name looks right.
             <br>
-            To give it one, set <code>SWACTORY_GITHUB_TOKEN</code> or <code>SWACTORY_GITHUB_TOKEN_FILE</code> and restart it.
+            To give it one, run <code>install.py</code> again with <code>--github-client-id</code>, to sign it in here, or with <code>--github-token</code>.
+            <br>
+            <a href="https://github.com/skissane/swactory/blob/main/docs/deployment.md#github">The deployment guide</a> says how.
         </p>
     {% endif %}
 {% endblock content %}

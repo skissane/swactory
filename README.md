@@ -39,7 +39,9 @@ Any worker can run jobs for the repositories in any portfolio, and nobody can su
 Only staff can change portfolios.
 
 The controller asks GitHub whether a repository exists before adding it to a portfolio.
-For that it needs a token, in `SWACTORY_GITHUB_TOKEN` or in a file that `SWACTORY_GITHUB_TOKEN_FILE` names.
+For that it needs a token.
+Staff can sign it in to GitHub on its GitHub page, if `SWACTORY_GITHUB_CLIENT_ID` names an OAuth App that has device flow, as [the deployment guide](docs/deployment.md#github) describes.
+Or it can have a token in `SWACTORY_GITHUB_TOKEN`, or in a file that `SWACTORY_GITHUB_TOKEN_FILE` names, which comes first.
 Without one, it checks only that the name looks right.
 A fine-grained token needs only read access to metadata, but it covers just one owner's repositories and public ones.
 For private repositories of several owners, use a classic token with the `repo` scope, though that can also write to them.

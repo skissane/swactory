@@ -149,6 +149,11 @@ SWACTORY_GITHUB_TOKEN = (
     else os.environ.get("SWACTORY_GITHUB_TOKEN", "")
 ).strip()
 
+# The client ID of the OAuth App that staff sign the controller in to GitHub
+# with, on its GitHub page, when there's no token above. The App must have
+# Enable Device Flow ticked, and needs no client secret.
+SWACTORY_GITHUB_CLIENT_ID = os.environ.get("SWACTORY_GITHUB_CLIENT_ID", "").strip()
+
 INSTALLED_APPS = [
     "django.contrib.admin",
     "django.contrib.auth",
