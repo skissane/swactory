@@ -106,11 +106,10 @@ If you still see the login page, the controller's log has a line that starts wit
 
 Workers can't log in to Access with a browser, so give them a [service token](https://developers.cloudflare.com/cloudflare-one/identity/service-tokens/) instead:
 
-1. Make a service token in Zero Trust, under Access, Service credentials, and keep its client secret, which it shows once.
-2. Add an Access application for the path `swactory.example.com/api/worker`, with a Service Auth policy that includes that token.
-   Access uses the application with the longest matching path, so this one alone guards `/api/worker/`.
-3. If the tunnel's hostname checks Access tokens, as "Protect with Access" does, add this application's AUD tag there too.
-4. Add the token to each worker's `~/.config/swactory/worker.env`, and run `systemctl --user restart swactory-worker`:
+1. Make a service token, and add a Service Auth policy that includes it to the hostname's Access application.
+   If [netrecon](https://github.com/skissane/netrecon) publishes swactory, list the token's name under **Service tokens** on swactory's published app, and `netrecon-cf apply` does both.
+   It writes the token's client ID and secret to `local/cloudflare/service-tokens/NAME.env` in netrecon's checkout.
+2. Add the token to each worker's `~/.config/swactory/worker.env`, and run `systemctl --user restart swactory-worker`:
 
    ```sh
    SWACTORY_CF_ACCESS_CLIENT_ID=0123456789abcdef.access
@@ -118,9 +117,11 @@ Workers can't log in to Access with a browser, so give them a [service token](ht
    ```
 
 The worker sends the token with each call, and still needs its own token, which the controller checks.
-The token's client secret, like the worker's token, is kept from repoutils and its agents.
-A Bypass policy for `/api/worker/` would also let workers through, but would open that path to the internet, with only workers' tokens to protect it.
+The service token gets past Access to the whole hostname, but the pages still need a login, and `/api/worker/` a worker's token.
+Its client secret, like the worker's token, is kept from repoutils and its agents.
+A Bypass policy for `/api/worker/` would open that path to the internet, with only workers' tokens to protect it.
 Access sends no token for a bypassed request either, so a tunnel that checks them refuses it.
+A worker on the controller's own machine needs none of this, as it can use `http://127.0.0.1:8387`.
 
 ## A worker
 
@@ -247,7 +248,7 @@ The commit in a backup's name is the one that was being upgraded to.
 - `journalctl CONTAINER_NAME=swactory-migrate-1` has the log of the last upgrade of the database.
 - **Bad Request (400)** means that `--public-hosts` lacks the name in the browser's address bar.
 - **CSRF verification failed** usually means that the proxy doesn't set `X-Forwarded-Proto`.
-- **Cloudflare Access didn't let this worker through**, in a worker's log, means that its service token is missing or wrong, or that no Service Auth policy lets it through.
+- **Cloudflare Access didn't let this worker through**, in a worker's log, means that its service token is missing or wrong, or that no Service Auth policy lets it in.
 - **A job that stays queued** needs a connected worker, and its repository in a portfolio.
 - **A lost job** means that its worker stopped reporting.
   Check GitHub before you submit it again, as `implement-issue` may already have opened its pull request.

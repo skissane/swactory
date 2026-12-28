@@ -98,8 +98,8 @@ class Controller:
             if e.code in (302, 303) and "/cdn-cgi/access/login" in e.headers.get("Location", ""):
                 # Cloudflare Access sends whatever it doesn't let through to its login page.
                 raise CallError(
-                    "Cloudflare Access didn't let this worker through: check its service token, and the controller's"
-                    " Cloudflare Access application and policy for /api/worker/."
+                    "Cloudflare Access didn't let this worker through: check its service token, and that a Service Auth"
+                    " policy lets the token in."
                 ) from e
             # Any other error may come from a proxy while the controller is down.
             if e.code in (409, 413, 422):
