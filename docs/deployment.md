@@ -32,7 +32,7 @@ These options change a setting, and a later run keeps it until you give the opti
 
 - `--github-token=TOKEN` lets the controller check that repositories exist, as the [README](../README.md#how-it-works) describes.
 - `--public-hosts=HOSTS` names the hosts that [an HTTPS proxy](#https) serves it at.
-- `--cf-access-team=DOMAIN` and `--cf-access-aud=AUD` log people in [through Cloudflare Access](#cloudflare-tunnel-and-access).
+- `--cf-access-team=DOMAIN` and `--cf-access-aud=AUD` log people in [through Cloudflare Access](#cloudflare-tunnel-and-access), and `--admin-email=EMAIL` gives the `admin` user the address that it logs in with.
 
 To change the port, edit `SWACTORY_WEB_PORT` in the settings and run `sudo systemctl restart swactory`.
 
@@ -90,20 +90,16 @@ Give the tunnel a public hostname, such as `swactory.example.com`, whose service
 
 Put a Cloudflare Access application in front of that hostname, with a policy that allows only you.
 Then swactory can log you in when Access has, so that you don't log in twice.
-Give the installer your team domain and the application's AUD tag, which its Overview shows:
+Give the installer your team domain, the application's AUD tag, which its Overview shows, and your email address:
 
 ```sh
 sudo ./install/install.py --public-hosts=swactory.example.com \
-    --cf-access-team=https://example.cloudflareaccess.com --cf-access-aud=AUD
+    --cf-access-team=https://example.cloudflareaccess.com --cf-access-aud=AUD --admin-email=you@example.com
 ```
 
 It logs in the active user whose email address is the one that you logged in to Access with, and never creates one.
-The installer's `admin` user has no email address, so give it yours, here or on the admin's Users page:
-
-```sh
-sudo docker exec swactory-web-1 python manage.py shell -c \
-    "from django.contrib.auth.models import User; User.objects.filter(username='admin').update(email='you@example.com')"
-```
+`--admin-email` gives the `admin` user that address, which it otherwise lacks, and sets it again on each upgrade.
+For any other user, set it on the admin's Users page.
 
 Logging out of swactory logs you out of Access too, as Access would otherwise log you straight back in.
 If you still see the login page, the controller's log has a line that starts with `cf-access:` and says why.

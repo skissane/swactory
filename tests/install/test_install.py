@@ -338,6 +338,7 @@ def test_build_env_knows_every_key() -> None:
             public_hosts=None,
             cf_access_team=None,
             cf_access_aud=None,
+            admin_email=None,
             github_token=None,
             image="swactory:test",
             data_dir=Path("/var/opt/swactory/db"),
@@ -926,6 +927,15 @@ def test_parse_cf_access() -> None:
     assert install.parse_cf_access_aud(" abc ") == "abc"
     with pytest.raises(install.InstallError, match="whitespace"):
         install.parse_cf_access_aud("a b")
+
+
+def test_dry_run_admin_email() -> None:
+    status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--admin-email= you@example.com ")
+    assert status == 0, stderr
+    assert env_values(stdout)["SWACTORY_ADMIN_EMAIL"] == "you@example.com"
+    status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--admin-email=you")
+    assert status == 1
+    assert "not an email address" in stderr
 
 
 def test_parse_github_token() -> None:

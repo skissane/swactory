@@ -31,6 +31,8 @@ services:
     environment:
       <<: *environment
       SWACTORY_INITIAL_ADMIN_PASSWORD: ${SWACTORY_INITIAL_ADMIN_PASSWORD:-}
+      # The admin user's email address, for logging in through Cloudflare Access.
+      SWACTORY_ADMIN_EMAIL: ${SWACTORY_ADMIN_EMAIL:-}
     restart: "no"
 
   web:
