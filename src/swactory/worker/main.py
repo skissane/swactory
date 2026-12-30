@@ -95,6 +95,11 @@ def _default_directory() -> Path:
     return Path(base) / "swactory-worker"
 
 
+def _bundled_repoutils() -> str:
+    """The repoutils of the worker's own environment, which uv.lock pins, so that nothing else changes it."""
+    return str(Path(sys.executable).parent / "repoutils")
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="swactory worker",
@@ -118,7 +123,10 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="where to keep the worker's own database (default: %(default)s)",
     )
     parser.add_argument(
-        "--repoutils", default="repoutils", metavar="COMMAND", help="how to run repoutils (default: %(default)s)"
+        "--repoutils",
+        default=shlex.quote(_bundled_repoutils()),
+        metavar="COMMAND",
+        help="how to run repoutils (default: the one installed with the worker, %(default)s)",
     )
     parser.add_argument(
         "--allow-http",
@@ -133,7 +141,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("--controller must use https, unless it's on this machine or you pass --allow-http")
     args.repoutils = shlex.split(args.repoutils)
     if not args.repoutils or shutil.which(args.repoutils[0]) is None:
-        parser.error("can't find repoutils, so install it or pass --repoutils")
+        parser.error("can't find repoutils: install the worker with its repoutils group, or pass --repoutils")
     return args
 
 

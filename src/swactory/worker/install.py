@@ -396,6 +396,9 @@ def make_release(system: System, paths: Paths, commit: str) -> Path:
             str(release),
             "--frozen",
             "--no-dev",
+            # The worker runs the repoutils of the release, the version in uv.lock, which nothing else changes.
+            "--group",
+            "repoutils",
             "--no-editable",
             "--managed-python",
             "--compile-bytecode",

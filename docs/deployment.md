@@ -184,12 +184,14 @@ So `install.py --dry-run` doesn't show it.
 
 A worker runs as your own user, so that it has your `gh` login and your agents.
 On Linux it's a systemd user service, and on macOS a launchd agent.
-On its machine, install [uv](https://docs.astral.sh/uv/), [`gh`](https://cli.github.com/) and repoutils, and log in to GitHub:
+On its machine, install [uv](https://docs.astral.sh/uv/), `git` and [`gh`](https://cli.github.com/), and log in to GitHub:
 
 ```sh
-uv tool install repoutils
 gh auth login
 ```
+
+The worker comes with its own repoutils, the version that swactory's `uv.lock` pins, and runs only that one.
+So a repoutils that you install yourself, such as with `uv tool`, doesn't change what the worker runs.
 
 Choose where its agents run:
 
@@ -198,20 +200,6 @@ Choose where its agents run:
   On macOS it needs Apple silicon, and the installer refuses it on an Intel Mac.
 - `--on-host` runs them on the machine itself, with your credentials.
   Use it only for code and issues that you trust.
-
-Then sign in to each agent that you'll use.
-A worker has no terminal, so an agent that isn't signed in fails its jobs.
-
-- **With `--isolate`**, run a harmless job once from a terminal, and follow the instructions it prints.
-  Codex and Claude Code each have a login of their own for this, apart from the machine's.
-  For Antigravity, run `repoutils agy-sandbox` instead.
-
-  ```sh
-  repoutils plan-issue https://github.com/owner/repo/issues/7 --harness claude --isolate --dry-run
-  ```
-
-- **With `--on-host`**, sign in as usual, such as with `claude auth login`.
-  Claude Code's sandbox also needs `bubblewrap` and `socat` on Linux.
 
 On the controller, make a token for the worker, which it prints once:
 
@@ -229,7 +217,7 @@ uvx --from git+https://github.com/skissane/swactory@main swactory worker-install
 
 That runs `main`'s `swactory worker-install` once, from uv's cache, which needs `git`.
 uv looks up `main`'s head each time, so the cache never runs an old one.
-It downloads `main`'s head from GitHub into a release in `~/.local/share/swactory-worker/releases`, installs the exact versions of `uv.lock` there, with a Python of the release's own, and makes it read-only.
+It downloads `main`'s head from GitHub into a release in `~/.local/share/swactory-worker/releases`, installs the exact versions of `uv.lock` there, repoutils' too, with a Python of the release's own, and makes it read-only.
 Then it runs the release's own `worker-install`, which points `~/.local/share/swactory-worker/current` at it and starts the worker from there.
 It isn't one of your `uv tool` commands, so `uv tool upgrade --all` or `uv tool uninstall` leaves it alone.
 
@@ -242,6 +230,20 @@ sudo loginctl enable-linger "$USER"
 On macOS, a launchd agent runs only while you're logged in.
 
 The Workers page shows the worker as connected within a few seconds.
+
+Before you give it jobs, sign in to each agent that you'll use.
+A worker has no terminal, so an agent that isn't signed in fails its jobs.
+
+- **With `--isolate`**, run a harmless job once from a terminal with the worker's own repoutils, and follow the instructions it prints.
+  Codex and Claude Code each have a login of their own for this, apart from the machine's.
+  For Antigravity, run `repoutils agy-sandbox` the same way instead.
+
+  ```sh
+  ~/.local/share/swactory-worker/current/.venv/bin/repoutils plan-issue https://github.com/owner/repo/issues/7 --harness claude --isolate --dry-run
+  ```
+
+- **With `--on-host`**, sign in as usual, such as with `claude auth login`.
+  Claude Code's sandbox also needs `bubblewrap` and `socat` on Linux.
 
 Its settings are in `~/.config/swactory/worker.env`, where `SWACTORY_WORKER_OPTIONS` starts as `--isolate`.
 Change that to `--on-host`, or add `--jobs 2` to run two jobs at once, and then restart it:

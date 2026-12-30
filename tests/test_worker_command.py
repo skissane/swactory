@@ -1,5 +1,6 @@
 import http.server
 import signal
+import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -209,3 +210,18 @@ def test_running(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert cli(args) == 0
     assert used == [3, 3]
     assert server.headers[0]["cf-access-client-id"] == "id.access"
+
+
+def test_the_bundled_repoutils_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The worker runs the repoutils next to its own Python, which uv.lock pins, not whatever is on PATH."""
+    bin_dir = tmp_path / "a venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    repoutils = bin_dir / "repoutils"
+    repoutils.write_text("#!/bin/sh\n")
+    repoutils.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
+    args = main._parse_args(["--controller", "https://example.com", "--isolate"])
+    assert args.repoutils == [str(repoutils)]
+    repoutils.unlink()
+    with pytest.raises(SystemExit):
+        main._parse_args(["--controller", "https://example.com", "--isolate"])

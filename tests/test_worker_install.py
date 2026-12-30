@@ -178,7 +178,8 @@ def test_install_makes_the_release_and_hands_off_to_it(tmp_path: Path) -> None:
 
     release = paths.releases_dir / COMMIT
     assert system.commands == [
-        f"/usr/bin/uv sync --project {release} --frozen --no-dev --no-editable --managed-python --compile-bytecode",
+        f"/usr/bin/uv sync --project {release} --frozen --no-dev --group repoutils --no-editable --managed-python"
+        " --compile-bytecode",
     ]
     assert system.environments == [{"UV_PROJECT_ENVIRONMENT": None, "UV_PYTHON_INSTALL_DIR": str(paths.python_dir)}]
     assert system.release_calls == [(release / ".venv/bin/swactory", ["worker-install", "--target", COMMIT])]
