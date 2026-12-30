@@ -222,10 +222,11 @@ Behind Cloudflare Access, you can [give it a service token](#cloudflare-tunnel-a
 Back on the worker's machine, install the service, which asks for the controller's URL and the token, or, if you leave the token empty, the service token's client ID and secret:
 
 ```sh
-uvx --from https://github.com/skissane/swactory/archive/refs/heads/main.tar.gz swactory worker-install
+uvx --from git+https://github.com/skissane/swactory@main swactory worker-install
 ```
 
-That runs `main`'s `swactory worker-install` once, from uv's cache.
+That runs `main`'s `swactory worker-install` once, from uv's cache, which needs `git`.
+uv looks up `main`'s head each time, so the cache never runs an old one.
 It downloads `main`'s head from GitHub into a release in `~/.local/share/swactory-worker/releases`, installs the exact versions of `uv.lock` there, with a Python of the release's own, and makes it read-only.
 Then it runs the release's own `worker-install`, which points `~/.local/share/swactory-worker/current` at it and starts the worker from there.
 It isn't one of your `uv tool` commands, so `uv tool upgrade --all` or `uv tool uninstall` leaves it alone.
