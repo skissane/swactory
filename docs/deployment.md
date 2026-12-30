@@ -3,30 +3,37 @@
 The controller is a web server that keeps the queue of jobs, and one machine runs it, in Docker.
 Any number of workers run the jobs, on that machine or on others, and call the controller over HTTP.
 Workers run on their machines directly, not in Docker.
-These steps are for Linux with systemd.
+The controller needs Linux with systemd, and a worker Linux with systemd or macOS.
+Neither runs from a checkout of the repository, so that an edit to a checkout never changes what runs.
 
 ## The controller
 
 You need [Docker](https://docs.docker.com/engine/install/) with its Compose plugin, and Python 3.12 or later.
-Clone the repository as yourself, not as root, and run the installer from it:
+Clone the repository as yourself, not as root, and run the installer from it once:
 
 ```sh
-git clone https://github.com/skissane/swactory
-cd swactory
-sudo ./install/install.py
+git clone https://github.com/skissane/swactory /tmp/swactory
+sudo /tmp/swactory/install/install.py
+rm -rf /tmp/swactory
 ```
 
 It pulls the image that CI built from the commit that's checked out, so CI must have finished with that commit.
 To build the image on this machine instead, add `--build`, which needs the buildx plugin.
-It then starts the `swactory` systemd service, and prints the password of the `admin` user, once.
+The installer copies the image's own installer and Compose file out to a release in `/opt/swactory/releases`, and runs that copy.
+That starts the `swactory` systemd service, and prints the password of the `admin` user, once.
 Change that password after you log in.
+After that, nothing uses the checkout, so you can delete it.
 
 | Path | Holds |
 | --- | --- |
 | `/etc/opt/swactory/swactory.env` | The settings, which later runs keep |
 | `/opt/swactory/compose.yaml` | What Docker runs, which each run replaces |
+| `/opt/swactory/releases/<commit>` | The installer and Compose file of each commit installed, which only root can change |
+| `/opt/swactory/current` | A link to the release that's installed |
 | `/var/opt/swactory/db` | The database, its backups and the secret key |
 | `/usr/local/sbin/swactory-upgrade` | The command that upgrades it |
+
+The commands below run the installer from `/opt/swactory/current/install/install.py`.
 
 These options change a setting, and a later run keeps it until you give the option again:
 
@@ -37,7 +44,7 @@ These options change a setting, and a later run keeps it until you give the opti
 
 To change the port, edit `SWACTORY_WEB_PORT` in the settings and run `sudo systemctl restart swactory`.
 
-To check that it's all working, run `sudo ./install/install.py --check`.
+To check that it's all working, run `sudo /opt/swactory/current/install/install.py --check`.
 `--dry-run` shows the settings that an install would write, without changing anything.
 
 Management commands run in the container.
@@ -78,7 +85,7 @@ swactory.example.com {
 Then tell the controller its name:
 
 ```sh
-sudo ./install/install.py --public-hosts=swactory.example.com
+sudo /opt/swactory/current/install/install.py --public-hosts=swactory.example.com
 ```
 
 Anyone who can log in can run agents on your repositories, so keep the site on a private network or behind another login where you can.
@@ -94,7 +101,7 @@ Then swactory can log you in when Access has, so that you don't log in twice.
 Give the installer your team domain, the application's AUD tag, which its Overview shows, and your email address:
 
 ```sh
-sudo ./install/install.py --public-hosts=swactory.example.com \
+sudo /opt/swactory/current/install/install.py --public-hosts=swactory.example.com \
     --cf-access-team=https://example.cloudflareaccess.com --cf-access-aud=AUD --admin-email=you@example.com
 ```
 
@@ -110,7 +117,7 @@ Workers can't log in to Access with a browser, so give them a [service token](ht
 1. Make a service token, and add a Service Auth policy that includes it to the hostname's Access application.
    If [netrecon](https://github.com/skissane/netrecon) publishes swactory, list the token's name under **Service tokens** on swactory's published app, and `netrecon-cf apply` does both.
    It writes the token's client ID and secret to `local/cloudflare/service-tokens/NAME.env` in netrecon's checkout.
-2. Add the token to each worker's `~/.config/swactory/worker.env`, and run `systemctl --user restart swactory-worker`:
+2. Add the token to each worker's `~/.config/swactory/worker.env`, and [restart it](#a-worker):
 
    ```sh
    SWACTORY_CF_ACCESS_CLIENT_ID=0123456789abcdef.access
@@ -136,7 +143,7 @@ That needs an OAuth App, which you register once:
 3. Tick **Enable Device Flow**, and untick **Expire user access tokens**, as the controller can't renew a token without a client secret.
 4. Register it, and copy its client ID.
    It needs no client secret.
-5. Run `sudo ./install/install.py --github-client-id=ID`.
+5. Run `sudo /opt/swactory/current/install/install.py --github-client-id=ID`.
 
 Then, on the controller's GitHub page, choose **Sign in to GitHub**, open GitHub, and enter the code that the page shows.
 GitHub asks you to allow the `repo` scope, which lets the controller read and write your repositories, as no smaller scope lets it see private ones.
@@ -152,7 +159,8 @@ So `install.py --dry-run` doesn't show it.
 ## A worker
 
 A worker runs as your own user, so that it has your `gh` login and your agents.
-On its machine, install uv, [`gh`](https://cli.github.com/) and repoutils, and log in to GitHub:
+On Linux it's a systemd user service, and on macOS a launchd agent.
+On its machine, install [uv](https://docs.astral.sh/uv/), [`gh`](https://cli.github.com/) and repoutils, and log in to GitHub:
 
 ```sh
 uv tool install repoutils
@@ -162,7 +170,8 @@ gh auth login
 Choose where its agents run:
 
 - `--isolate` runs them in microVMs, which can't read your files or your GitHub token.
-  It needs access to `/dev/kvm`, which many distributions give to the `kvm` group.
+  On Linux it needs access to `/dev/kvm`, which many distributions give to the `kvm` group.
+  On macOS it needs Apple silicon, and the installer refuses it on an Intel Mac.
 - `--on-host` runs them on the machine itself, with your credentials.
   Use it only for code and issues that you trust.
 
@@ -186,19 +195,35 @@ On the controller, make a token for the worker, which it prints once:
 sudo docker exec swactory-web-1 python manage.py worker_token my-worker
 ```
 
-Back on the worker's machine, clone the repository and install the service, which asks for the controller's URL and the token:
+Back on the worker's machine, install the service, which asks for the controller's URL and the token:
 
 ```sh
-git clone https://github.com/skissane/swactory ~/swactory
-~/swactory/install/install_worker.py
+uvx --from https://github.com/skissane/swactory/archive/refs/heads/main.tar.gz swactory worker-install
+```
+
+That runs `main`'s `swactory worker-install` once, from uv's cache.
+It downloads `main`'s head from GitHub into a release in `~/.local/share/swactory-worker/releases`, installs the exact versions of `uv.lock` there, with a Python of the release's own, and makes it read-only.
+Then it runs the release's own `worker-install`, which points `~/.local/share/swactory-worker/current` at it and starts the worker from there.
+It isn't one of your `uv tool` commands, so `uv tool upgrade --all` or `uv tool uninstall` leaves it alone.
+
+On Linux, also run this, which keeps the worker running while you're logged out:
+
+```sh
 sudo loginctl enable-linger "$USER"
 ```
 
-The last command keeps the worker running while you're logged out.
-The Workers page shows it as connected within a few seconds.
+On macOS, a launchd agent runs only while you're logged in.
+
+The Workers page shows the worker as connected within a few seconds.
 
 Its settings are in `~/.config/swactory/worker.env`, where `SWACTORY_WORKER_OPTIONS` starts as `--isolate`.
-Change that to `--on-host`, or add `--jobs 2` to run two jobs at once, and then run `systemctl --user restart swactory-worker`.
+Change that to `--on-host`, or add `--jobs 2` to run two jobs at once, and then restart it:
+
+```sh
+systemctl --user restart swactory-worker                                   # Linux
+launchctl kickstart -k "gui/$(id -u)/io.github.skissane.swactory-worker"   # macOS
+```
+
 With `--isolate`, jobs that use Claude Code or Codex still take turns.
 
 Stopping or restarting a worker stops its jobs, and the controller shows them as failed.
@@ -227,9 +252,9 @@ Upgrade the controller first:
 sudo swactory-upgrade
 ```
 
-This pulls `main` as the checkout's owner, and then runs the new `install/install.py`.
-It refuses if the checkout has changes or is on another branch.
-It passes any other options, such as `--build`, to `install.py`.
+This asks GitHub for `main`'s head, checks that CI has published its image, and installs that commit's release from the image.
+`--target=<commit>` installs another commit instead.
+It passes any other options, such as `--public-hosts`, to `install.py`, but not `--image` or `--build`.
 If nothing has changed, it leaves the controller running.
 
 You can also start an upgrade by touching `/var/opt/swactory/upgrade/request`.
@@ -238,10 +263,21 @@ Its result is in `status.json` in that directory, and its output in `upgrade.log
 Upgrade each worker next, once it has no jobs, as this restarts it:
 
 ```sh
-git -C ~/swactory pull
-~/swactory/install/install_worker.py
+~/.local/share/swactory-worker/current/.venv/bin/swactory worker-install
 uv tool upgrade repoutils
 ```
+
+It installs a release of `main`'s head as the first install did, and keeps the two releases before the current one.
+`--target=<commit>` installs another commit instead.
+
+### From a checkout
+
+A controller or worker installed before releases runs from its checkout, and upgrades the same way, once more:
+
+- `sudo swactory-upgrade` pulls the checkout, whose installer then installs a release, and points the service and `swactory-upgrade` at it.
+- `git -C ~/swactory pull && ~/swactory/install/install_worker.py` installs a release of the checkout's commit, which must be on GitHub, and points the service at it.
+
+After that, nothing uses the checkout, so you can delete it.
 
 ### Rolling back
 
@@ -253,24 +289,28 @@ sudo systemctl stop swactory
 sudo sh -c 'cd /var/opt/swactory/db && rm -f swactory.sqlite3-wal swactory.sqlite3-shm && cp backups/pre-migrate-<time>-<commit>.sqlite3 swactory.sqlite3'
 ```
 
-Then run the earlier image, which `sudo docker image ls ghcr.io/skissane/swactory` lists:
+Then run the earlier image, which `sudo docker image ls ghcr.io/skissane/swactory` lists, with its own installer:
 
 ```sh
-sudo ./install/install.py --image=ghcr.io/skissane/swactory:sha-<commit>
+sudo swactory-upgrade --target=<commit>
 ```
 
-The installer keeps the three newest images, and pulls an older one if you name it.
+The installer keeps the three newest images, with their releases, and pulls an older one if you name it.
+An image from before releases has no installer, so it can't go back that far.
 The commit in a backup's name is the one that was being upgraded to.
+
+To roll a worker back, run `~/.local/share/swactory-worker/current/.venv/bin/swactory worker-install --target=<commit>`, which uses the release it kept, if it has.
 
 ## Uninstalling
 
-`sudo ./install/install.py --uninstall` removes the controller but keeps its settings and database.
+`sudo /opt/swactory/current/install/install.py --uninstall` removes the controller, with its releases, but keeps its settings and database.
 `--purge` deletes those too.
-`./install/install_worker.py --uninstall` does the same for a worker, and its `--purge` deletes the worker's settings.
+`~/.local/share/swactory-worker/current/.venv/bin/swactory worker-install --uninstall` does the same for a worker, and its `--purge` deletes the worker's settings.
 
 ## When something goes wrong
 
-- `journalctl CONTAINER_NAME=swactory-web-1` has the controller's log, and `journalctl --user -u swactory-worker` has a worker's.
+- `journalctl CONTAINER_NAME=swactory-web-1` has the controller's log.
+  `journalctl --user -u swactory-worker` has a worker's on Linux, and `~/Library/Logs/swactory-worker.log` on macOS.
 - `journalctl CONTAINER_NAME=swactory-migrate-1` has the log of the last upgrade of the database.
 - **Bad Request (400)** means that `--public-hosts` lacks the name in the browser's address bar.
 - **CSRF verification failed** usually means that the proxy doesn't set `X-Forwarded-Proto`.
