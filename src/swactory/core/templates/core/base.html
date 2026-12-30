@@ -45,6 +45,17 @@
                         {% if user.is_staff %}
                             <a href="{% url 'github_token' %}"
                                {% if name == "github_token" %}aria-current="page"{% endif %}>GitHub</a>
+                            <a href="{% url 'upgrade' %}"
+                               {% if name == "upgrade" %}aria-current="page"{% endif %}>Upgrade<span id="update-badge">{% include "core/_update_badge.html" %}</span></a>
+                            {% if update_check_stale and not snapshot.active %}
+                                <form hidden
+                                      hx-post="{% url 'upgrade_check' %}"
+                                      hx-trigger="load"
+                                      hx-target="#update-badge">
+                                    {% csrf_token %}
+                                    {% if name == "upgrade" %}<input type="hidden" name="refresh" value="1">{% endif %}
+                                </form>
+                            {% endif %}
                             <a href="{% url 'admin:index' %}">Admin</a>
                         {% endif %}
                     </nav>
