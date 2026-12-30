@@ -124,7 +124,7 @@ def portfolios(request: HttpRequest) -> HttpResponse:
     return render(request, "core/portfolios.html", {"portfolios": Portfolio.objects.prefetch_related("repositories")})
 
 
-def _check_staff(request: HttpRequest) -> None:
+def check_staff(request: HttpRequest) -> None:
     """Refuse anyone but staff.
 
     A portfolio decides which repositories agents work on, and the controller's token isn't other users' business.
@@ -135,7 +135,7 @@ def _check_staff(request: HttpRequest) -> None:
 
 def edit_portfolio(request: HttpRequest, portfolio_id: int | None = None) -> HttpResponse:
     """The form that adds a portfolio, or changes one."""
-    _check_staff(request)
+    check_staff(request)
     portfolio = get_object_or_404(Portfolio, pk=portfolio_id) if portfolio_id is not None else None
     form = PortfolioForm(request.POST or None, instance=portfolio, label_suffix="")
     if request.method == "POST" and form.is_valid():
@@ -147,7 +147,7 @@ def edit_portfolio(request: HttpRequest, portfolio_id: int | None = None) -> Htt
 @require_POST
 def delete_portfolio(request: HttpRequest, portfolio_id: int) -> HttpResponse:
     """Delete a portfolio, though not the jobs for its repositories."""
-    _check_staff(request)
+    check_staff(request)
     get_object_or_404(Portfolio, pk=portfolio_id).delete()
     return redirect("portfolios")
 
@@ -190,13 +190,13 @@ def _github_page(request: HttpRequest, **context: Any) -> HttpResponse:
 @require_safe
 def github_token(request: HttpRequest) -> HttpResponse:
     """What the controller's GitHub token is, and what GitHub says about it, but never the token itself."""
-    _check_staff(request)
+    check_staff(request)
     return _github_page(request)
 
 
 def _check_can_sign_in(request: HttpRequest) -> None:
     """Refuse anyone but staff, and refuse to sign in when there's no OAuth App or the setting has a token."""
-    _check_staff(request)
+    check_staff(request)
     if not settings.SWACTORY_GITHUB_CLIENT_ID or settings.SWACTORY_GITHUB_TOKEN:
         raise PermissionDenied
 
@@ -252,7 +252,7 @@ def _sign_in_ended(request: HttpRequest, error: str) -> HttpResponse:
 @require_POST
 def github_sign_in_cancel(request: HttpRequest) -> HttpResponse:
     """Stop waiting for someone to enter the code, which works on GitHub until it expires, but goes unused."""
-    _check_staff(request)
+    check_staff(request)
     request.session.pop(_SIGN_IN, None)
     return redirect("github_token")
 
@@ -260,6 +260,6 @@ def github_sign_in_cancel(request: HttpRequest) -> HttpResponse:
 @require_POST
 def github_sign_out(request: HttpRequest) -> HttpResponse:
     """Forget the token that the controller signed in with. GitHub still has it until someone revokes it there."""
-    _check_staff(request)
+    check_staff(request)
     GitHubLogin.objects.all().delete()
     return redirect("github_token")

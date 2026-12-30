@@ -5,7 +5,7 @@ from django.contrib.auth.views import LoginView
 from django.urls import URLPattern, URLResolver, path
 
 from swactory.api import api
-from swactory.core import views
+from swactory.core import upgrade_views, views
 from swactory.core.health import healthz
 
 urlpatterns: list[URLPattern | URLResolver] = [
@@ -25,6 +25,10 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path("github/sign-in/cancel/", views.github_sign_in_cancel, name="github_sign_in_cancel"),
     path("github/sign-out/", views.github_sign_out, name="github_sign_out"),
     path("workers/", views.workers, name="workers"),
+    path("upgrade/", upgrade_views.page, name="upgrade"),
+    path("upgrade/status/", upgrade_views.status, name="upgrade_status"),
+    path("upgrade/start/", upgrade_views.start, name="upgrade_start"),
+    path("upgrade/check/", upgrade_views.check, name="upgrade_check"),
     path("healthz/", healthz, name="healthz"),
     path("login/", LoginView.as_view(redirect_authenticated_user=True), name="login"),
     path("logout/", views.LogoutView.as_view(), name="logout"),

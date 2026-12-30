@@ -275,7 +275,22 @@ A worker needs no backup, as its own database holds only what it hasn't sent yet
 
 ## Upgrades
 
-Upgrade the controller first:
+Staff can upgrade the controller from **Upgrade** in the navigation bar.
+Opening a staff page checks GitHub and the container registry if the last check is over an hour old.
+Use **Check now** to refresh sooner, for example after CI publishes the image.
+The page offers `main`'s head only when it's ahead of the running commit and its image is published.
+Compare the linked commits and choose **Upgrade controller** to ask the host to install that commit, as `swactory-upgrade --target` would.
+
+The web container mounts `/var/opt/swactory/upgrade` read-only at `/upgrade`, with only `request` mounted writable.
+Writing that file triggers `swactory-upgrade.path`.
+If the host hasn't picked up the request after 30 seconds, check `systemctl status swactory-upgrade.path`.
+Leave the page open to follow the log and elapsed time.
+During a restart the page keeps polling the upgrade's status, and once the host reports success, it waits for `/healthz/` to report the new commit.
+It records completed runs in the upgrade history and uses recent successful durations to warn about slow upgrades.
+For a failure or a long restart, check `journalctl -u swactory-upgrade.service`.
+Workers keep running jobs during the restart and send their results when the controller returns.
+
+You can also upgrade the controller from the command line:
 
 ```sh
 sudo swactory-upgrade
