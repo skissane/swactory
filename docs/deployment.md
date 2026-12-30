@@ -117,7 +117,8 @@ Workers can't log in to Access with a browser, so give each its own [service tok
 The service token can then be all that a worker needs, as the controller knows the worker by the token's client ID:
 
 1. Give `/api/worker/` an Access application of its own, such as for `swactory.example.com/api/worker`, with only a Service Auth policy, which includes each worker's service token.
-   Access applies the most specific path's application, so the service tokens reach only the workers' API, and people can't reach it at all, which no page needs.
+   Access applies the most specific path's application, so the service tokens reach only the workers' API.
+   People can't reach that API at all, and no page needs it.
    If [netrecon](https://github.com/skissane/netrecon) publishes swactory, it can set up such a path, with one token name per worker under **Service tokens** ([skissane/netrecon#296](https://github.com/skissane/netrecon/issues/296)).
    `netrecon-cf apply` writes each token's client ID and secret to `local/cloudflare/service-tokens/NAME.env` in netrecon's checkout.
 2. Tell the controller that application's AUD tag, by running `install.py` again:
@@ -143,7 +144,8 @@ The service token can then be all that a worker needs, as the controller knows t
 
 The worker sends the service token with each call, and Access lets it through with a signed JWT that names the token's client ID.
 The controller checks that JWT against the team's keys and the workers' AUD, and treats the call as the worker with that client ID.
-A worker that also has its own token sends that instead, and the controller checks only it, so a wrong token is refused whatever service token comes with it.
+A worker that also has its own token sends that instead, and the controller checks only it.
+So a wrong token is refused whatever service token comes with it.
 Revoking a worker's service token in Cloudflare cuts that worker off, as does clearing its client ID.
 
 Without `--cf-worker-aud`, the controller ignores service tokens, and each worker needs its own token, as well as a service token that a Service Auth policy on the hostname's own application lets in.
