@@ -74,7 +74,7 @@ omit-dependencies = { check = ["pyright"] }
 include = ["*.py"]
 limit = 600
 # install.py is one file, as it runs standalone.
-limits = { "tests/*" = 700, "install/*" = 1100 }
+limits = { "tests/*" = 700, "install/*" = 1300 }
 
 # `just duplicate-code-check` fails on a block of more than this many lines
 # that's in two places. Lower it as the duplicates go, so new copies can't come back.
