@@ -96,11 +96,6 @@ def _default_directory() -> Path:
     return Path(base) / "swactory-worker"
 
 
-def _default_cache_directory() -> Path:
-    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
-    return Path(base) / "swactory-worker" / "repoutils"
-
-
 def _bundled_repoutils() -> str:
     """The repoutils of the worker's own environment, which uv.lock pins, so that nothing else changes it."""
     return str(Path(sys.executable).parent / "repoutils")
@@ -142,8 +137,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--repoutils-cache-dir",
         type=Path,
-        default=_default_cache_directory(),
-        help="where to cache environments for other repoutils versions (default: %(default)s)",
+        help="where to cache environments for other repoutils versions, which only this worker may use"
+        " (default: repoutils in --directory)",
     )
     parser.add_argument(
         "--allow-http",
@@ -161,6 +156,10 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         parser.error("can't find repoutils: install the worker with its repoutils group, or pass --repoutils")
     if args.allow_repoutils_versions and shutil.which("uv") is None:
         parser.error("--allow-repoutils-versions needs uv on PATH")
+    if args.repoutils_cache_dir is None:
+        # In the worker's own directory, which no other worker can use at the same time,
+        # as another worker would remove the environments that this one is building or using.
+        args.repoutils_cache_dir = args.directory / "repoutils"
     return args
 
 

@@ -5,7 +5,6 @@ import threading
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, NamedTuple
 
 from swactory.worker import process
@@ -134,11 +133,14 @@ class Runner:
     def _prepare(self, job: Mapping[str, Any]) -> PreparedRepoutils:
         """Resolve and prepare repoutils while keeping the lease alive and watching for cancellation."""
         settings = self._settings
-        cache = settings.repoutils_cache or EnvironmentCache(
-            Path(), settings.repoutils, allow_custom=settings.allow_repoutils_versions
-        )
         source = str(job.get("repoutils_source", "bundled"))
         ref = str(job.get("repoutils_ref", ""))
+        cache = settings.repoutils_cache
+        if cache is None:
+            # With no cache directory, there's nowhere to install another version, nor to fall back on.
+            if source != "bundled":
+                raise process.JobError("This worker only runs its bundled repoutils.")
+            return PreparedRepoutils(list(settings.repoutils), "")
         if source == "bundled":
             return cache.prepare(source, ref, self.log, lambda: self._why_stop() is not None)
         result: list[PreparedRepoutils] = []

@@ -1,6 +1,8 @@
+import importlib.metadata
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -235,3 +237,220 @@ def test_relocatable_venv_runs_after_staging_rename(tmp_path: Path) -> None:
     cache._build_env("pypi-0.1.0", str(wheel_path), key_dir, lambda _: None, lambda: False)
     result = subprocess.run([str(key_dir / ".venv" / "bin" / "repoutils")], capture_output=True, text=True, check=True)
     assert result.stdout.strip() == "relocated-ok"
+
+
+def _fake_build(builds: list[str]) -> Any:
+    def build_env(_self: EnvironmentCache, _key: str, spec: str, key_dir: Path, *_args: object) -> None:
+        builds.append(spec)
+        (key_dir / ".venv" / "bin").mkdir(parents=True)
+        (key_dir / ".ready").write_text("", encoding="utf-8")
+
+    return build_env
+
+
+def test_an_environment_evicted_before_its_claim_is_built_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache_dir = tmp_path / "cache"
+    cache = EnvironmentCache(cache_dir, ["true"], allow_custom=True)
+    builds: list[str] = []
+    monkeypatch.setattr(EnvironmentCache, "_build_env", _fake_build(builds))
+    cache.prepare("version", "0.7.0", lambda _: None, lambda: False).close()
+    real_claim = EnvironmentCache._claim
+
+    def evict_first(self: EnvironmentCache, key: str) -> bool:
+        # As another job's eviction would, just after the environment was found ready.
+        monkeypatch.setattr(EnvironmentCache, "_claim", real_claim)
+        shutil.rmtree(cache_dir / key)
+        return real_claim(self, key)
+
+    monkeypatch.setattr(EnvironmentCache, "_claim", evict_first)
+    with cache.prepare("version", "0.7.0", lambda _: None, lambda: False) as prepared:
+        assert Path(prepared.command[0]).parent.is_dir()
+        # In use, so that eviction leaves it alone.
+        assert cache._active == {"pypi-0.7.0": 1}
+    assert builds == ["repoutils==0.7.0", "repoutils==0.7.0"]
+    assert cache._active == {}
+
+
+def test_an_environment_that_is_gone_once_built_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", ["true"], allow_custom=True)
+    monkeypatch.setattr(EnvironmentCache, "_build_env", lambda *_args: None)
+    with pytest.raises(PrepareError, match="went missing"):
+        cache.prepare("version", "0.7.0", lambda _: None, lambda: False)
+    assert cache._active == {}
+
+
+def test_run_uv_leaves_nothing_running(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+    # Like a build backend that uv started and that outlives it, holding its output open.
+    script = (
+        "import subprocess, sys; "
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid)); print('started')"
+    )
+    lines: list[str] = []
+    started = time.monotonic()
+    EnvironmentCache._run_uv([sys.executable, "-c", script], lines.append, lambda: False)
+    assert time.monotonic() - started < repoutils._STOP_GRACE
+    assert lines == ["started"]
+    child = int(pid_file.read_text(encoding="utf-8"))
+    deadline = time.monotonic() + 5
+    while process.start_time(child):
+        assert time.monotonic() < deadline, "uv's child is still running."
+        time.sleep(0.02)
+
+
+def test_run_uv_stops_uv_on_an_exception(tmp_path: Path) -> None:
+    pid_file = tmp_path / "pid"
+
+    def should_stop() -> bool:
+        if pid_file.exists() and pid_file.read_text(encoding="utf-8"):
+            raise KeyboardInterrupt
+        return False
+
+    script = f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(30)"
+    started = time.monotonic()
+    with pytest.raises(KeyboardInterrupt):
+        EnvironmentCache._run_uv([sys.executable, "-c", script], lambda _: None, should_stop)
+    assert time.monotonic() - started < repoutils._STOP_GRACE
+    assert not process.start_time(int(pid_file.read_text(encoding="utf-8")))
+
+
+def test_run_uv_reports_a_failure_and_a_missing_uv() -> None:
+    with pytest.raises(PrepareError, match="status 3"):
+        EnvironmentCache._run_uv([sys.executable, "-c", "raise SystemExit(3)"], lambda _: None, lambda: False)
+    with pytest.raises(PrepareError, match="Couldn't run"):
+        EnvironmentCache._run_uv(["/nonexistent/uv"], lambda _: None, lambda: False)
+
+
+def test_eviction_skips_what_isnt_a_ready_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_dir = tmp_path / "cache"
+    cache = EnvironmentCache(cache_dir, ["true"], allow_custom=True, max_cached=1)
+    monkeypatch.setattr(EnvironmentCache, "_build_env", _fake_build([]))
+    (cache_dir / "half-built").mkdir(parents=True)
+    (cache_dir / "stray").write_text("", encoding="utf-8")
+    (cache_dir / ".lock").write_text("", encoding="utf-8")
+    with cache.prepare("version", "0.7.0", lambda _: None, lambda: False):
+        pass
+    os.utime(cache_dir / "pypi-0.7.0" / ".ready", (100, 100))
+    with cache.prepare("version", "0.8.0", lambda _: None, lambda: False):
+        pass
+    assert sorted(entry.name for entry in cache_dir.iterdir()) == [".lock", "half-built", "pypi-0.8.0", "stray"]
+
+
+def test_two_jobs_share_an_environment_until_both_are_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", ["true"], allow_custom=True)
+    builds: list[str] = []
+    monkeypatch.setattr(EnvironmentCache, "_build_env", _fake_build(builds))
+    first = cache.prepare("version", "0.7.0", lambda _: None, lambda: False)
+    second = cache.prepare("version", "0.7.0", lambda _: None, lambda: False)
+    assert cache._active == {"pypi-0.7.0": 2}
+    first.close()
+    first.close()
+    assert cache._active == {"pypi-0.7.0": 1}
+    second.close()
+    assert cache._active == {}
+    assert builds == ["repoutils==0.7.0"]
+
+
+def test_prepare_resolves_latest_and_git_refs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_dir = tmp_path / "cache"
+    cache = EnvironmentCache(cache_dir, ["true"], allow_custom=True)
+    builds: list[str] = []
+    monkeypatch.setattr(EnvironmentCache, "_build_env", _fake_build(builds))
+    sha = "b" * 40
+    monkeypatch.setattr(repoutils, "resolve_latest", lambda: "0.9.1")
+    monkeypatch.setattr(repoutils, "resolve_git_ref", lambda ref: sha if ref == "main" else "")
+    with cache.prepare("latest", "", lambda _: None, lambda: False) as prepared:
+        assert prepared.resolved == "0.9.1"
+        assert prepared.command == [str(cache_dir / "pypi-0.9.1" / ".venv" / "bin" / "repoutils")]
+    with cache.prepare("git", "main", lambda _: None, lambda: False) as prepared:
+        assert prepared.resolved == sha
+        assert prepared.command == [str(cache_dir / f"git-{sha}" / ".venv" / "bin" / "repoutils")]
+    assert builds == ["repoutils==0.9.1", f"git+https://github.com/sjktools/repoutils.git@{sha}"]
+
+
+def test_prepare_stops_once_resolved_if_asked(tmp_path: Path) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", ["true"], allow_custom=True)
+    with pytest.raises(PrepareError, match="Stopped"):
+        cache.prepare("version", "0.7.0", lambda _: None, lambda: True)
+    assert not (tmp_path / "cache" / "pypi-0.7.0").exists()
+
+
+def test_resolve_git_ref_without_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[urllib.request.Request] = []
+
+    def ok(request: urllib.request.Request, timeout: float = 0) -> _FakeResponse:
+        seen.append(request)
+        return _FakeResponse(b"c" * 40)
+
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    monkeypatch.setattr(urllib.request, "urlopen", ok)
+    assert repoutils.resolve_git_ref("main") == "c" * 40
+    assert seen[0].get_header("Authorization") is None
+
+
+def _script(tmp_path: Path, body: str) -> str:
+    script = tmp_path / "fake-repoutils"
+    script.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    script.chmod(0o755)
+    return str(script)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("echo 'something else'; echo 'repoutils, version 0.7.4'", "0.7.4"),
+        ("echo 'no version here'", ""),
+        ("exit 2", ""),
+        ("echo 'repoutils " + "9" * 300 + "'", ""),
+    ],
+)
+def test_bundled_version_output(tmp_path: Path, body: str, expected: str) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", [_script(tmp_path, body)])
+    assert cache.prepare("bundled", "", lambda _: None, lambda: False).resolved == expected
+    # Found once, as it doesn't change while the worker runs.
+    Path(cache._bundled[0]).unlink()
+    assert cache.prepare("bundled", "", lambda _: None, lambda: False).resolved == expected
+
+
+def test_bundled_version_of_a_missing_or_own_repoutils(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    missing = EnvironmentCache(tmp_path / "cache", [str(tmp_path / "missing")])
+    assert missing.prepare("bundled", "", lambda _: None, lambda: False).resolved == ""
+    own = str(Path(sys.executable).parent / "repoutils")
+    for version, expected in (("1.2.3", "1.2.3"), ("not a version", "")):
+        monkeypatch.setattr(importlib.metadata, "version", lambda _name, version=version: version)
+        cache = EnvironmentCache(tmp_path / "cache", [own])
+        assert cache.prepare("bundled", "", lambda _: None, lambda: False).resolved == expected
+
+
+def test_an_install_without_repoutils_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_dir = tmp_path / "cache"
+    cache = EnvironmentCache(cache_dir, ["true"], allow_custom=True)
+
+    def fake_run_uv(args: list[str], *_args: object) -> None:
+        if args[1] == "venv":
+            (Path(args[-1]) / "bin").mkdir(parents=True)
+
+    monkeypatch.setattr(EnvironmentCache, "_run_uv", staticmethod(fake_run_uv))
+    with pytest.raises(PrepareError, match="wasn't found"):
+        cache.prepare("version", "0.7.0", lambda _: None, lambda: False)
+    assert list(cache_dir.iterdir()) == []
+
+
+def test_a_build_replaces_an_environment_that_was_never_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache_dir = tmp_path / "cache"
+    (cache_dir / "pypi-0.7.0" / "junk").mkdir(parents=True)
+    cache = EnvironmentCache(cache_dir, ["true"], allow_custom=True)
+
+    def fake_run_uv(args: list[str], *_args: object) -> None:
+        bin_dir = Path(args[-1]) / "bin" if args[1] == "venv" else Path(args[4]).parent
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        (bin_dir / "repoutils").write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(EnvironmentCache, "_run_uv", staticmethod(fake_run_uv))
+    with cache.prepare("version", "0.7.0", lambda _: None, lambda: False):
+        pass
+    assert sorted(entry.name for entry in (cache_dir / "pypi-0.7.0").iterdir()) == [".ready", ".venv"]

@@ -395,3 +395,16 @@ def test_update_records_repoutils_resolved_idempotently(worker: Worker) -> None:
     assert job.repoutils_resolved == sha
     assert job.repoutils_short_resolved == "a1b2c3d4e5f6"
     assert job.repoutils_commit_url == f"https://github.com/sjktools/repoutils/commit/{sha}"
+
+
+def test_a_pypi_version_has_no_commit_url(worker: Worker) -> None:
+    job = submit(repoutils_source="version", repoutils_ref="0.7.0")
+    jobs.claim(worker, LEASE, allow_repoutils_versions=True)
+    jobs.update(job.pk, worker, LEASE, [], repoutils_resolved="0.7.0")
+    job.refresh_from_db()
+    assert job.repoutils_commit_url is None
+    assert job.repoutils_short_resolved == "0.7.0"
+
+
+def test_an_unknown_repoutils_source_is_invalid() -> None:
+    assert protocol.validate_repoutils("nightly", "") == "Choose bundled, latest, version or git."

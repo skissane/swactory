@@ -19,7 +19,7 @@ from swactory.core.models import Job, LogLine, Worker
 from swactory.worker import process
 from swactory.worker.client import CallError, Controller, Ending, Line
 from swactory.worker.main import work
-from swactory.worker.repoutils import EnvironmentCache, PreparedRepoutils
+from swactory.worker.repoutils import EnvironmentCache, PreparedRepoutils, PrepareError
 from swactory.worker.runner import Runner, Settings, Stop, Timing
 from swactory.worker.store import Store, StoredJob
 
@@ -479,32 +479,89 @@ def test_bundled_only_worker_refuses_non_bundled_job(controller: Controller, sto
     assert log(job) == ["swactory: This worker only runs its bundled repoutils."]
 
 
-def test_repoutils_resolved_is_reported_and_retried_on_outage(
-    start: Start, controller: Switchable, store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
-    monkeypatch.setattr(cache, "prepare", lambda *_args: PreparedRepoutils(list(FAKE), "0.9.0"))
+def _custom_job(model: str = "") -> Job:
     user, _ = User.objects.get_or_create(username="staff", defaults={"is_staff": True})
-    job = jobs.submit(
+    return jobs.submit(
         command="plan-issue",
         url=ISSUE,
         harness="agy",
         requested_by=user,
-        model="wait",
+        model=model,
         repoutils_source="version",
         repoutils_ref="0.9.0",
     )
+
+
+def test_repoutils_resolved_is_reported_and_retried_on_outage(
+    start: Start, controller: Switchable, store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
+
+    def prepare(*_args: object) -> PreparedRepoutils:
+        # The controller goes down once it has given out the job, before the worker can say what it resolved.
+        controller.down = True
+        return PreparedRepoutils(list(FAKE), "0.9.0")
+
+    monkeypatch.setattr(cache, "prepare", prepare)
+    job = _custom_job("wait")
 
     def resolved() -> str:
         job.refresh_from_db()
         return job.repoutils_resolved
 
     start(allow_repoutils_versions=True, repoutils_cache=cache)
-    wait_for(lambda: status(job) == "running")
-    wait_for(lambda: resolved() == "0.9.0")
-    controller.down = True
-    jobs.cancel(job.pk)
-    time.sleep(0.1)
+    wait_for(lambda: store.jobs() and store.batch(job.pk).repoutils_resolved == "0.9.0")
+    time.sleep(0.2)
+    assert resolved() == ""
+    assert store.batch(job.pk).repoutils_resolved == "0.9.0"
     controller.down = False
+    wait_for(lambda: resolved() == "0.9.0")
+    wait_for(lambda: store.batch(job.pk).repoutils_resolved is None)
+    jobs.cancel(job.pk)
     wait_for(lambda: status(job) == "cancelled")
     assert job.repoutils_resolved == "0.9.0"
+
+
+def test_the_bundled_version_is_reported(start: Start, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", FAKE)
+    monkeypatch.setattr(cache, "_detect_bundled_version", lambda: "0.7.3")
+    job = submit()
+    start(repoutils_cache=cache)
+    wait_for(lambda: status(job) == "succeeded")
+    assert job.repoutils_resolved == "0.7.3"
+
+
+def test_a_failure_to_prepare_fails_the_job(start: Start, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
+
+    def prepare(*_args: object) -> PreparedRepoutils:
+        raise PrepareError("uv exited with status 2.")
+
+    monkeypatch.setattr(cache, "prepare", prepare)
+    job = _custom_job()
+    start(allow_repoutils_versions=True, repoutils_cache=cache)
+    wait_for(lambda: status(job) == "failed")
+    assert log(job) == ["swactory: uv exited with status 2."]
+    assert job.repoutils_resolved == ""
+
+
+def test_cancelling_while_preparing(start: Start, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
+    released: list[bool] = []
+
+    def prepare(_source: str, _ref: str, on_line: Callable[[str], None], should_stop: Callable[[], bool]) -> Any:
+        on_line("Preparing")
+        # The worker keeps talking to the controller meanwhile, which is how it learns of the cancel.
+        while not should_stop():
+            time.sleep(0.01)
+        return PreparedRepoutils(list(FAKE), "0.9.0", release=lambda: released.append(True))
+
+    monkeypatch.setattr(cache, "prepare", prepare)
+    job = _custom_job()
+    start(allow_repoutils_versions=True, repoutils_cache=cache)
+    wait_for(lambda: log(job) == ["Preparing"])
+    jobs.cancel(job.pk)
+    wait_for(lambda: status(job) == "cancelled")
+    wait_for(lambda: len(log(job)) == 2)
+    assert log(job)[1] == "swactory: Stopping, as someone cancelled the job."
+    assert released == [True]

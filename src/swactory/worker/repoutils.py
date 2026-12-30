@@ -23,7 +23,6 @@ from typing import IO, Self
 
 from swactory.protocol import (
     MAX_LINE_LENGTH,
-    MAX_REPOUTILS_RESOLVED_LENGTH,
     REPOUTILS_REPOSITORY,
     is_full_sha,
     is_valid_version,
@@ -155,7 +154,8 @@ class EnvironmentCache:
             if self._cached_bundled_version is not None:
                 return self._cached_bundled_version
         version = self._detect_bundled_version()
-        if len(version) > MAX_REPOUTILS_RESOLVED_LENGTH:
+        if not is_valid_version(version):
+            # Such as an odd version from the package's metadata, which the controller would refuse.
             version = ""
         with self._guard:
             self._cached_bundled_version = version
@@ -200,13 +200,12 @@ class EnvironmentCache:
             raise PrepareError("Stopped while preparing repoutils.")
         key_dir = self._cache_dir / key
         with self._key_lock(key):
-            ready = key_dir / ".ready"
-            if not ready.exists():
+            # Check and claim the environment together, under the guard that _evict holds, so that it can't go
+            # between the two.
+            if not self._claim(key):
                 self._build_env(key, spec, key_dir, on_line, should_stop)
-            with self._guard:
-                self._active[key] = self._active.get(key, 0) + 1
-            with contextlib.suppress(OSError):
-                ready.touch()
+                if not self._claim(key):
+                    raise PrepareError(f"The environment for {spec} went missing as soon as it was built.")
         self._evict()
         executable = str(key_dir / ".venv" / "bin" / "repoutils")
         return PreparedRepoutils([executable], resolved, release=lambda: self._release(key))
@@ -287,17 +286,29 @@ class EnvironmentCache:
             while (exit_code := proc.poll()) is None:
                 if should_stop():
                     process.interrupt(proc.pid)
-                    try:
+                    with contextlib.suppress(subprocess.TimeoutExpired):
                         proc.wait(_STOP_GRACE)
-                    except subprocess.TimeoutExpired:
-                        process.kill_group(proc.pid)
-                        proc.wait()
                     raise PrepareError("Stopped while preparing repoutils.")
                 time.sleep(_POLL_INTERVAL)
         finally:
+            # However it ended, even by an exception, leave nothing of uv's running, such as a build backend.
+            process.kill_group(proc.pid)
+            proc.wait()
             reader.join(_STOP_GRACE)
         if exit_code != 0:
             raise PrepareError(f"uv exited with status {exit_code}.")
+
+    def _claim(self, key: str) -> bool:
+        """Mark the environment for key as in use, and as just used, if it's ready."""
+        ready = self._cache_dir / key / ".ready"
+        with self._guard:
+            try:
+                # Not touch(), which would make the marker again in an environment that's gone.
+                os.utime(ready)
+            except OSError:
+                return False
+            self._active[key] = self._active.get(key, 0) + 1
+            return True
 
     def _release(self, key: str) -> None:
         with self._guard:
@@ -310,17 +321,15 @@ class EnvironmentCache:
     def _evict(self) -> None:
         to_delete: list[Path] = []
         with self._guard:
-            if not self._cache_dir.exists():
-                return
             ready_entries: list[tuple[float, Path]] = []
             for entry in self._cache_dir.iterdir():
-                if entry.name.startswith(".") or not entry.is_dir():
+                if entry.name.startswith("."):
                     continue
-                marker = entry / ".ready"
-                if not marker.exists():
+                try:
+                    # Skipping anything that isn't a ready environment, such as a stray file.
+                    ready_entries.append(((entry / ".ready").stat().st_mtime, entry))
+                except OSError:
                     continue
-                with contextlib.suppress(OSError):
-                    ready_entries.append((marker.stat().st_mtime, entry))
             ready_entries.sort(key=lambda item: item[0], reverse=True)
             for _mtime, entry in ready_entries[self._max_cached :]:
                 if self._active.get(entry.name, 0) > 0:

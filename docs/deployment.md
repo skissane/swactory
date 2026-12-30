@@ -257,7 +257,8 @@ With `--isolate`, jobs that use Claude Code or Codex still take turns.
 
 Add `--allow-repoutils-versions` to `SWACTORY_WORKER_OPTIONS` to let the worker run jobs that staff submitted with another repoutils version from PyPI or `sjktools/repoutils`.
 Without it, the worker skips those jobs.
-It caches each version's environment in `~/.cache/swactory-worker/repoutils`, or where `--repoutils-cache-dir` points, and removes the oldest unused ones as it builds new ones.
+It caches each version's environment in `repoutils` in its `--directory`, which is `~/.local/state/swactory-worker/repoutils` by default, and removes the oldest unused ones as it builds new ones.
+A worker given `--repoutils-cache-dir` caches them there instead, which no other worker may use.
 
 Stopping or restarting a worker stops its jobs, and the controller shows them as failed.
 
