@@ -53,7 +53,6 @@ DEFAULT_UPGRADE_SCRIPT = Path("/usr/local/sbin/swactory-upgrade")
 STATUS_FILE = "status.json"
 LOG_FILE = "upgrade.log"
 LOCK_FILE = ".lock"
-REQUEST_FILE = "request"
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 NON_RUNNING_STATES = ("idle", "ok", "failed")
 
@@ -250,17 +249,6 @@ def _write_init_status(system: System, current: Path, upgrade_dir: Path) -> None
     system.write_file(status_path, text, 0o644)
 
 
-def request_target(system: System, upgrade_dir: Path) -> str | None:
-    """The commit the request names, or None if it names none."""
-    text = system.read_text(upgrade_dir / REQUEST_FILE)
-    try:
-        data = json.loads(text or "")
-    except ValueError:
-        return None
-    target = data.get("target_sha") if isinstance(data, dict) else None
-    return target if isinstance(target, str) and FULL_SHA.fullmatch(target) else None
-
-
 def run_service(system: System, current: Path, upgrade_dir: Path, upgrade_script: Path) -> int:
     """Run ``swactory-upgrade`` then ``install.py --check``, recording ``status.json`` and ``upgrade.log``."""
     if not system.is_root():
@@ -289,9 +277,9 @@ def run_service(system: System, current: Path, upgrade_dir: Path, upgrade_script
             0o644,
         )
         exit_code = 1
-        target = request_target(system, upgrade_dir)
         try:
-            command = [str(upgrade_script), *(["--target", target] if target else [])]
+            # The web container can signal an upgrade, but only the host chooses the image.
+            command = [str(upgrade_script)]
             step1 = system.run_logged(command, log_path, append=False)
             if step1 != 0:
                 exit_code = step1

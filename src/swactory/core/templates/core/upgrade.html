@@ -1,0 +1,102 @@
+{% extends "core/base.html" %}
+{% load static %}
+{% block title %}Upgrade · swactory{% endblock title %}
+{% block content %}
+    <h1>Upgrade</h1>
+    <p>This upgrades the controller only. Workers are upgraded separately. They keep running jobs while the controller restarts and report back when it returns.</p>
+    <section class="panel">
+        <div class="title">
+            <h2>Controller</h2>
+            <form action="{% url 'upgrade_check' %}" method="post">
+                {% csrf_token %}
+                <button type="submit">Check now</button>
+            </form>
+        </div>
+        <p>Running {% include "core/_commit.html" with sha=running_sha %} · Latest on main {% include "core/_commit.html" with sha=check.latest_sha %}</p>
+        <p>
+            {% if check.error %}Check failed — {{ check.error }}
+            {% elif not check %}Waiting for an update check
+            {% elif not check.image_published %}Image not published yet
+            {% elif not running_sha %}Running commit unknown
+            {% elif update_available %}Update available
+            {% else %}Up to date
+            {% endif %}
+            {% if check %}<span class="muted"> · Checked {% include "core/_time.html" with time=check.checked_at %}</span>{% endif %}
+        </p>
+        {% if snapshot.reason %}<p role="alert">{{ snapshot.reason }}</p>{% endif %}
+        {% if snapshot.can_upgrade and update_available %}
+            <form action="{% url 'upgrade_start' %}" method="post">
+                {% csrf_token %}
+                <button class="primary" type="submit">Upgrade controller</button>
+            </form>
+        {% endif %}
+    </section>
+    <section class="panel"
+             id="upgrade"
+             data-state="{{ snapshot.state }}"
+             data-commit="{{ running_sha }}"
+             data-status="{% url 'upgrade_status' %}"
+             data-health="{% url 'healthz' %}"
+             data-expected="{{ expected }}">
+        <h2>Upgrade status</h2>
+        <p role="status">
+            <strong id="state" class="status status-{{ snapshot.state }}">
+                {% if snapshot.state == "not_picked_up" %}The host did not pick up the request within 30 seconds. Check swactory-upgrade.path.
+                {% elif snapshot.state == "ok" %}Succeeded
+                {% elif snapshot.state == "requested" %}Waiting for the host
+                {% elif snapshot.reason and not snapshot.started_at %}Unavailable
+                {% else %}{{ snapshot.state|capfirst }}
+                {% endif %}
+            </strong>
+            {% if snapshot.elapsed_seconds != None or snapshot.active %} · <span id="elapsed">{{ snapshot.elapsed_seconds|default_if_none:0 }}</span> s{% endif %}
+        </p>
+        {% if snapshot.from_sha %}<p>{% include "core/_commit.html" with sha=snapshot.from_sha %} → {% include "core/_commit.html" with sha=snapshot.to_sha %}</p>{% endif %}
+        {% if snapshot.started_at %}
+            <p>
+                {% if snapshot.state == "requested" or snapshot.state == "not_picked_up" %}Requested{% else %}Started{% endif %}
+                {% include "core/_time.html" with time=snapshot.started_at %}
+                {% if snapshot.finished_at %} · Finished {% include "core/_time.html" with time=snapshot.finished_at %}{% endif %}
+                {% if snapshot.exit_code != None %}· Exit code {{ snapshot.exit_code }}{% endif %}
+            </p>
+        {% endif %}
+        <p hidden
+           id="slow"
+           role="alert">Taking longer than usual. Check <code>journalctl -u swactory-upgrade</code> on the host.</p>
+        <p id="truncated" {% if not truncated %}hidden{% endif %}>Showing the last 128 KiB.</p>
+        <pre class="result" id="upgrade-log" role="log" tabindex="0">{{ log_text }}</pre>
+    </section>
+    <h2>Upgrade history</h2>
+    {% if history %}
+        <div class="table">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Started</th>
+                        <th>Outcome</th>
+                        <th>Commits</th>
+                        <th>Duration</th>
+                        <th>Exit code</th>
+                        <th>Requested by</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for run in history %}
+                        <tr>
+                            <td>{% include "core/_time.html" with time=run.started_at %}</td>
+                            <td><span class="status status-{{ run.outcome }}">{{ run.get_outcome_display }}</span></td>
+                            <td>{% include "core/_commit.html" with sha=run.from_sha %} → {% include "core/_commit.html" with sha=run.to_sha %}</td>
+                            <td>{% if run.duration_seconds != None %}{{ run.duration_seconds }} s{% else %}—{% endif %}</td>
+                            <td>{{ run.exit_code|default_if_none:"—" }}</td>
+                            <td>{{ run.requested_by|default:"—" }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty">No completed upgrades yet.</p>
+    {% endif %}
+    {% if snapshot.active %}
+        <script src="{% static 'core/upgrade.js' %}" defer></script>
+    {% endif %}
+{% endblock content %}

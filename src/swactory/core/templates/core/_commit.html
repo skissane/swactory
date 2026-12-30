@@ -1,0 +1,5 @@
+{% if sha %}
+    <a href="{{ commit_base }}{{ sha }}" title="{{ sha }}"><code>{{ sha|slice:":7" }}</code></a>
+{% else %}
+    —
+{% endif %}

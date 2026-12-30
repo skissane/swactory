@@ -245,3 +245,35 @@ class GitHubLogin(models.Model):
     @override
     def __str__(self) -> str:
         return "The controller's GitHub login"
+
+
+class UpdateCheck(models.Model):
+    """The last check of main and its container image, shared by staff."""
+
+    checked_at = models.DateTimeField()
+    latest_sha = models.CharField(max_length=40, blank=True)
+    image_published = models.BooleanField(default=False)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(pk=1), name="one_update_check")]
+
+
+class UpgradeRecord(models.Model):
+    """A completed service run, retained when the host overwrites status.json."""
+
+    class Outcome(models.TextChoices):
+        OK = "ok", "Succeeded"
+        FAILED = "failed", "Failed"
+
+    started_at = models.DateTimeField(unique=True)
+    finished_at = models.DateTimeField(null=True)
+    outcome = models.CharField(max_length=16, choices=Outcome)
+    from_sha = models.CharField(max_length=40, blank=True)
+    to_sha = models.CharField(max_length=40, blank=True)
+    exit_code = models.IntegerField(null=True)
+    duration_seconds = models.PositiveIntegerField(null=True)
+    requested_by = models.CharField(max_length=150, blank=True)
+
+    class Meta:
+        ordering = ["-started_at"]

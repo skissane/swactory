@@ -36,6 +36,10 @@ services:
     restart: "no"
 
   web:
+    volumes:
+      - ${SWACTORY_DATA_DIR:?set SWACTORY_DATA_DIR}:/data
+      - ${SWACTORY_UPGRADE_DIR:?set SWACTORY_UPGRADE_DIR}:/upgrade:ro
+      - ${SWACTORY_UPGRADE_DIR:?set SWACTORY_UPGRADE_DIR}/request:/upgrade/request:rw
     <<: *hardening
     # Published on the host's loopback address only. docs/deployment.md says
     # how to let other machines in safely.
@@ -43,6 +47,7 @@ services:
       - "127.0.0.1:${SWACTORY_WEB_PORT:-8387}:8387"
     environment:
       <<: *environment
+      SWACTORY_UPGRADE_DIR: /upgrade
       # Hostnames (comma-separated) an HTTPS proxy, such as Cloudflare Tunnel,
       # also serves the UI at.
       SWACTORY_PUBLIC_HOSTS: ${SWACTORY_PUBLIC_HOSTS:-}
