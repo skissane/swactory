@@ -71,7 +71,11 @@ def test_a_checkout_installs_its_commits_release(tmp_path: Path) -> None:
     assert {release / path.relative_to(copied) for path, *_ in system.chowned} == set(entries)
     assert {(uid, gid) for _, uid, gid in system.chowned} == {(0, 0)}
     assert {mode(path) for path in entries if path.is_dir()} == {0o755}
-    assert {mode(path) for path in entries if path.is_file()} == {0o644}
+    # Its scripts stay executable, as the documented ``sudo .../install.py`` commands run them.
+    scripts = {path for path in entries if path.is_file() and path.suffix == ".py" and path.name != "__init__.py"}
+    assert {path.name for path in scripts} == {"install.py", "install_worker.py", "upgrade.py"}
+    assert {mode(path) for path in scripts} == {0o755}
+    assert {mode(path) for path in entries if path.is_file() and path not in scripts} == {0o644}
     # The release does the rest.
     assert not where.env_file.exists()
     assert not where.current.exists()
@@ -209,7 +213,9 @@ def test_system_link_and_own_tree(tmp_path: Path) -> None:
     tree = tmp_path / "tree"
     (tree / "install").mkdir(parents=True)
     (tree / "install" / "install.py").write_text("")
-    (tree / "install" / "install.py").chmod(0o600)
+    (tree / "install" / "install.py").chmod(0o700)
+    (tree / "install" / "__init__.py").write_text("")
+    (tree / "install" / "__init__.py").chmod(0o600)
     (tree / "install").chmod(0o700)
     with mock.patch.object(system, "chown") as chown:
         system.own_tree(tree)
@@ -217,13 +223,16 @@ def test_system_link_and_own_tree(tmp_path: Path) -> None:
         (tree, 0, 0),
         (tree / "install", 0, 0),
         (tree / "install" / "install.py", 0, 0),
+        (tree / "install" / "__init__.py", 0, 0),
     }
-    assert (mode(tree / "install"), mode(tree / "install" / "install.py")) == (0o755, 0o644)
+    assert mode(tree / "install") == 0o755
+    assert mode(tree / "install" / "install.py") == 0o755
+    assert mode(tree / "install" / "__init__.py") == 0o644
 
     (tree / "install" / "link").symlink_to("/etc/passwd")
     with mock.patch.object(system, "chown"), pytest.raises(install.InstallError, match="unexpected symbolic link"):
         system.own_tree(tree)
-    assert sorted(path.name for path in system.list_dir(tree / "install")) == ["install.py", "link"]
+    assert sorted(path.name for path in system.list_dir(tree / "install")) == ["__init__.py", "install.py", "link"]
     assert system.list_dir(tmp_path / "missing") == []
 
 
@@ -353,3 +362,15 @@ def test_the_last_upgrade_from_a_checkout_switches_to_releases(tmp_path: Path) -
     # The old status, which the new upgrade.py reads.
     final = json.loads((where.upgrade_dir / "status.json").read_text())
     assert (final["state"], final["from_sha"], final["to_sha"], final["exit_code"]) == ("ok", OLDER, COMMIT, 0)
+
+
+def test_a_release_copied_out_by_an_older_install_py_makes_its_scripts_executable(tmp_path: Path) -> None:
+    where = upgraded(tmp_path)
+    release = make_release(where)
+    for script in install.RELEASE_SCRIPTS:
+        (release / script).write_text("")
+        (release / script).chmod(0o644)
+    system = FakeSystem(files=True, images=IMAGES)
+    status, _, stderr = run_main(system, where)
+    assert (status, stderr) == (0, "")
+    assert {mode(release / script) for script in install.RELEASE_SCRIPTS} == {0o755}

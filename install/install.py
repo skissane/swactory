@@ -37,6 +37,8 @@ from pathlib import Path
 from typing import Any
 
 REPO_DIR = Path(__file__).resolve().parent.parent
+# The scripts of a release that people run, as ``sudo /opt/swactory/current/install/install.py``.
+RELEASE_SCRIPTS = ("install/install.py", "install/upgrade.py", "install/install_worker.py")
 IMAGE_REPOSITORY = "ghcr.io/skissane/swactory"
 # What --build tags its images as, followed by ``:local-<commit>``.
 LOCAL_IMAGE_REPOSITORY = "swactory"
@@ -466,7 +468,11 @@ class System:
         return True
 
     def own_tree(self, path: Path) -> None:
-        """Make everything under ``path`` root's, with directories 0755 and files 0644, so only root can change it."""
+        """Make everything under ``path`` root's, so only root can change it.
+
+        Directories become 0755, files that anyone could execute 0755, so that ``sudo .../install.py`` runs, and the
+        rest 0644.
+        """
         for directory, subdirectories, files in os.walk(path):
             links = [name for name in (*subdirectories, *files) if Path(directory, name).is_symlink()]
             if links:
@@ -474,8 +480,9 @@ class System:
             self.chown(Path(directory), 0, 0)
             os.chmod(directory, 0o755)
             for name in files:
-                self.chown(Path(directory, name), 0, 0)
-                os.chmod(Path(directory, name), 0o644)
+                file = Path(directory, name)
+                self.chown(file, 0, 0)
+                os.chmod(file, 0o755 if file.stat().st_mode & 0o111 else 0o644)
 
     def run_installer(self, script: Path, args: Sequence[str]) -> int:
         """Run another ``install.py`` in a fresh Python process, sharing the terminal, and return its exit status."""
@@ -914,6 +921,10 @@ def set_up_upgrades(system: System, paths: Paths, upgrade_dir: Path) -> bool:
     system.make_dir(upgrade_dir, 0o755)
     request_file = upgrade_dir / "request"
     system.ensure_file(request_file, 0o660, owner=(APP_UID, APP_GID))
+    # An older install.py copied releases out with every file 0644, so that sudo couldn't run their scripts.
+    for script in RELEASE_SCRIPTS:
+        if system.exists(REPO_DIR / script):
+            system.ensure_file(REPO_DIR / script, 0o755)
     system.link(paths.current, REPO_DIR)
     system.run(
         [
