@@ -1,3 +1,4 @@
+import json
 import logging
 import time
 from collections.abc import Iterator
@@ -11,7 +12,8 @@ from django.test import Client
 from pytest_django.fixtures import Settings
 
 from swactory.core import cf_access
-from tests.cf_jwt import AUD, TEAM_DOMAIN, make_rsa_key, public_jwk, sign_jwt
+from swactory.core.models import Worker
+from tests.cf_jwt import AUD, CLIENT_ID, TEAM_DOMAIN, WORKER_AUD, make_rsa_key, public_jwk, sign_jwt
 
 BACKEND = "swactory.core.cf_access.CloudflareAccessBackend"
 
@@ -208,3 +210,72 @@ def test_logging_out_of_cloudflare_access_too(
     client.force_login(simon)
     assert client.post(path)["Location"] == "/login/"
     assert "_auth_user_id" not in client.session
+
+
+@pytest.fixture
+def worker(db: None, settings: Settings) -> Worker:
+    """A worker that may call with its service token alone."""
+    settings.SWACTORY_CF_WORKER_AUD = WORKER_AUD
+    return Worker.objects.create(name="taba246", cf_access_client_id=CLIENT_ID)
+
+
+def heartbeat(headers: dict[str, str]) -> tuple[Client, int, bytes]:
+    client = Client(enforce_csrf_checks=True)
+    response = client.post("/api/worker/heartbeat", "{}", content_type="application/json", headers=headers)
+    return client, response.status_code, response.content
+
+
+def service_token_jwt(key: rsa.RSAPrivateKey, **claims: Any) -> dict[str, str]:
+    """The header that Access adds to a request that it let through with the worker's service token."""
+    return {
+        cf_access.HEADER_NAME: sign_jwt(key, **{"email": None, "common_name": CLIENT_ID, "aud": WORKER_AUD, **claims})
+    }
+
+
+@pytest.mark.usefixtures("enabled")
+def test_a_worker_calls_with_its_service_token_alone(
+    worker: Worker, keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey]
+) -> None:
+    client, status, content = heartbeat(service_token_jwt(keys[0]))
+    assert status == 200
+    assert json.loads(content)["name"] == "taba246"
+    assert "_auth_user_id" not in client.session
+    worker.refresh_from_db()
+    assert worker.last_seen_at is not None
+
+
+@pytest.mark.usefixtures("enabled", "worker")
+@pytest.mark.parametrize(
+    ("claims", "logged"),
+    [
+        # A token for the pages' application, such as a person's, isn't a worker's.
+        ({"aud": AUD}, "Audience doesn't match"),
+        ({"common_name": None}, 'missing the "common_name" claim'),
+        ({"common_name": " "}, "missing common_name"),
+        ({"common_name": "another.access"}, "no worker has the service token's client ID"),
+    ],
+)
+def test_a_token_that_isnt_a_workers(
+    keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey],
+    caplog: pytest.LogCaptureFixture,
+    claims: dict[str, Any],
+    logged: str,
+) -> None:
+    with caplog.at_level(logging.INFO):
+        assert heartbeat(service_token_jwt(keys[0], **claims))[1] == 401
+    assert logged in caplog.text
+
+
+@pytest.mark.usefixtures("enabled", "worker")
+def test_a_wrong_bearer_token_isnt_saved_by_a_service_token(keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey]) -> None:
+    headers = {**service_token_jwt(keys[0]), "Authorization": "Bearer swactory_worker_wrong"}
+    assert heartbeat(headers)[1] == 401
+
+
+@pytest.mark.usefixtures("enabled", "worker")
+def test_service_tokens_are_off_without_the_workers_aud(
+    settings: Settings, keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey], jwks: dict[str, Any]
+) -> None:
+    settings.SWACTORY_CF_WORKER_AUD = ""
+    assert heartbeat(service_token_jwt(keys[0]))[1] == 401
+    assert jwks["fetches"] == 0

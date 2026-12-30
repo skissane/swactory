@@ -338,6 +338,7 @@ def test_build_env_knows_every_key() -> None:
             public_hosts=None,
             cf_access_team=None,
             cf_access_aud=None,
+            cf_worker_aud=None,
             admin_email=None,
             github_token=None,
             github_client_id=None,
@@ -924,12 +925,13 @@ def test_parse_github_client_id() -> None:
 
 
 def test_dry_run_cf_access() -> None:
-    args = ("--cf-access-team=Team.cloudflareaccess.com", "--cf-access-aud=abc123")
+    args = ("--cf-access-team=Team.cloudflareaccess.com", "--cf-access-aud=abc123", "--cf-worker-aud=def456")
     status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), *args)
     assert status == 0, stderr
     values = env_values(stdout)
     assert values["SWACTORY_CF_ACCESS_TEAM_DOMAIN"] == "https://team.cloudflareaccess.com"
     assert values["SWACTORY_CF_ACCESS_AUD"] == "abc123"
+    assert values["SWACTORY_CF_WORKER_AUD"] == "def456"
     env = (
         existing_env()
         + "SWACTORY_CF_ACCESS_TEAM_DOMAIN=https://team.cloudflareaccess.com\nSWACTORY_CF_ACCESS_AUD=abc123\n"
@@ -951,6 +953,9 @@ def test_parse_cf_access() -> None:
     assert install.parse_cf_access_aud(" abc ") == "abc"
     with pytest.raises(install.InstallError, match="whitespace"):
         install.parse_cf_access_aud("a b")
+    assert install.parse_cf_worker_aud(" def ") == "def"
+    with pytest.raises(install.InstallError, match="--cf-worker-aud: a b: must not contain whitespace"):
+        install.parse_cf_worker_aud("a b")
 
 
 def test_dry_run_admin_email() -> None:

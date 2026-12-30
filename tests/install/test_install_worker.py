@@ -23,11 +23,15 @@ class FakeSystem(install_worker.System):
         uv: str | None = "/usr/bin/uv",
         controller: str = "https://swactory.example.com",
         token: str = "swactory_worker_abc-1",
+        client_id: str = "0123abcd.access",
+        client_secret: str = "c0ffee",
     ) -> None:
         self.root = root
         self.uv = uv
         self.controller = controller
         self.token = token
+        self.client_id = client_id
+        self.client_secret = client_secret
         self.questions = 0
         self.commands: list[str] = []
 
@@ -46,12 +50,12 @@ class FakeSystem(install_worker.System):
     @override
     def ask(self, prompt: str) -> str:
         self.questions += 1
-        return f" {self.controller} "
+        return f" {self.client_id if 'client ID' in prompt else self.controller} "
 
     @override
     def ask_secret(self, prompt: str) -> str:
         self.questions += 1
-        return self.token
+        return self.client_secret if "client secret" in prompt else self.token
 
 
 def main(system: FakeSystem, home: Path, *args: str) -> int:
@@ -85,6 +89,27 @@ def test_install_then_upgrade(tmp_path: Path) -> None:
     assert paths.env_file.read_text() == "kept"
 
 
+def test_install_with_a_service_token_alone(tmp_path: Path) -> None:
+    paths = install_worker.Paths(tmp_path)
+    system = FakeSystem(token=" ")
+    assert main(system, tmp_path) == 0
+    assert system.questions == 4
+    values = dict(
+        line.split("=", 1) for line in paths.env_file.read_text().splitlines() if line and not line.startswith("#")
+    )
+    assert values == {
+        "SWACTORY_CONTROLLER": "https://swactory.example.com",
+        "SWACTORY_WORKER_OPTIONS": "--isolate",
+        "SWACTORY_CF_ACCESS_CLIENT_ID": "0123abcd.access",
+        "SWACTORY_CF_ACCESS_CLIENT_SECRET": "c0ffee",
+    }
+
+
+def test_settings_need_a_token_or_a_service_token() -> None:
+    with pytest.raises(install_worker.InstallError, match="needs a token or a service token"):
+        install_worker.render_env_file("https://swactory.example.com", "")
+
+
 def test_the_unit() -> None:
     unit = install_worker.render_unit(Path("/home/a user/100%/$x"))
     assert (
@@ -102,6 +127,8 @@ def test_the_unit() -> None:
         (FakeSystem(uv=None), [], "uv: command not found"),
         (FakeSystem(controller="swactory.example.com"), [], "swactory.example.com: not an http or https URL"),
         (FakeSystem(token="two\nlines"), [], "that isn't a worker's token"),
+        (FakeSystem(token="", client_id=""), [], "that isn't a service token's client ID and secret"),
+        (FakeSystem(token="", client_secret="a=b"), [], "that isn't a service token's client ID and secret"),
         (FakeSystem(), ["--purge"], "--purge requires --uninstall"),
     ],
 )

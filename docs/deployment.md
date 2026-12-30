@@ -34,6 +34,7 @@ These options change a setting, and a later run keeps it until you give the opti
 - `--github-token=TOKEN` gives it a token for that instead, as the [README](../README.md#how-it-works) describes.
 - `--public-hosts=HOSTS` names the hosts that [an HTTPS proxy](#https) serves it at.
 - `--cf-access-team=DOMAIN` and `--cf-access-aud=AUD` log people in [through Cloudflare Access](#cloudflare-tunnel-and-access), and `--admin-email=EMAIL` gives the `admin` user the address that it logs in with.
+  `--cf-worker-aud=AUD` lets workers call with their service tokens alone.
 
 To change the port, edit `SWACTORY_WEB_PORT` in the settings and run `sudo systemctl restart swactory`.
 
@@ -105,24 +106,45 @@ For any other user, set it on the admin's Users page.
 Logging out of swactory logs you out of Access too, as Access would otherwise log you straight back in.
 If you still see the login page, the controller's log has a line that starts with `cf-access:` and says why.
 
-Workers can't log in to Access with a browser, so give them a [service token](https://developers.cloudflare.com/cloudflare-one/identity/service-tokens/) instead:
+Workers can't log in to Access with a browser, so give each its own [service token](https://developers.cloudflare.com/cloudflare-one/identity/service-tokens/) instead.
+The service token can then be all that a worker needs, as the controller knows the worker by the token's client ID:
 
-1. Make a service token, and add a Service Auth policy that includes it to the hostname's Access application.
-   If [netrecon](https://github.com/skissane/netrecon) publishes swactory, list the token's name under **Service tokens** on swactory's published app, and `netrecon-cf apply` does both.
-   It writes the token's client ID and secret to `local/cloudflare/service-tokens/NAME.env` in netrecon's checkout.
-2. Add the token to each worker's `~/.config/swactory/worker.env`, and run `systemctl --user restart swactory-worker`:
+1. Give `/api/worker/` an Access application of its own, such as for `swactory.example.com/api/worker`, with only a Service Auth policy, which includes each worker's service token.
+   Access applies the most specific path's application, so the service tokens reach only the workers' API, and people can't reach it at all, which no page needs.
+   If [netrecon](https://github.com/skissane/netrecon) publishes swactory, it can set up such a path, with one token name per worker under **Service tokens** ([skissane/netrecon#296](https://github.com/skissane/netrecon/issues/296)).
+   `netrecon-cf apply` writes each token's client ID and secret to `local/cloudflare/service-tokens/NAME.env` in netrecon's checkout.
+2. Tell the controller that application's AUD tag, by running `install.py` again:
+
+   ```sh
+   sudo ./install/install.py --cf-worker-aud=WORKER_AUD
+   ```
+
+3. Give the worker its service token's client ID, on its page in the admin, or with:
+
+   ```sh
+   sudo docker exec swactory-web-1 python manage.py worker_token my-worker --cf-client-id=0123456789abcdef.access
+   ```
+
+4. Add the service token to the worker's `~/.config/swactory/worker.env`, and run `systemctl --user restart swactory-worker`:
 
    ```sh
    SWACTORY_CF_ACCESS_CLIENT_ID=0123456789abcdef.access
    SWACTORY_CF_ACCESS_CLIENT_SECRET=the-client-secret
    ```
 
-The worker sends the token with each call, and still needs its own token, which the controller checks.
-The service token gets past Access to the whole hostname, but the pages still need a login, and `/api/worker/` a worker's token.
-Its client secret, like the worker's token, is kept from repoutils and its agents.
+   `install_worker.py` writes these itself if you leave the worker's token empty.
+
+The worker sends the service token with each call, and Access lets it through with a signed JWT that names the token's client ID.
+The controller checks that JWT against the team's keys and the workers' AUD, and treats the call as the worker with that client ID.
+A worker that also has its own token sends that instead, and the controller checks only it, so a wrong token is refused whatever service token comes with it.
+Revoking a worker's service token in Cloudflare cuts that worker off, as does clearing its client ID.
+
+Without `--cf-worker-aud`, the controller ignores service tokens, and each worker needs its own token, as well as a service token that a Service Auth policy on the hostname's own application lets in.
+That service token gets past Access to the whole hostname, where the pages still need a login, and `/api/worker/` a worker's token.
+Either way, a service token's client secret, like the worker's token, is kept from repoutils and its agents.
 A Bypass policy for `/api/worker/` would open that path to the internet, with only workers' tokens to protect it.
 Access sends no token for a bypassed request either, so a tunnel that checks them refuses it.
-A worker on the controller's own machine needs none of this, as it can use `http://127.0.0.1:8387`.
+A worker that doesn't go through Cloudflare, such as one on the controller's own machine that uses `http://127.0.0.1:8387`, needs its own token instead.
 
 ## GitHub
 
@@ -186,7 +208,9 @@ On the controller, make a token for the worker, which it prints once:
 sudo docker exec swactory-web-1 python manage.py worker_token my-worker
 ```
 
-Back on the worker's machine, clone the repository and install the service, which asks for the controller's URL and the token:
+Behind Cloudflare Access, you can [give it a service token](#cloudflare-tunnel-and-access) instead.
+
+Back on the worker's machine, clone the repository and install the service, which asks for the controller's URL and the token, or, if you leave the token empty, the service token's client ID and secret:
 
 ```sh
 git clone https://github.com/skissane/swactory ~/swactory
@@ -275,6 +299,8 @@ The commit in a backup's name is the one that was being upgraded to.
 - **Bad Request (400)** means that `--public-hosts` lacks the name in the browser's address bar.
 - **CSRF verification failed** usually means that the proxy doesn't set `X-Forwarded-Proto`.
 - **Cloudflare Access didn't let this worker through**, in a worker's log, means that its service token is missing or wrong, or that no Service Auth policy lets it in.
+- **The controller doesn't accept this worker's service token** means that no worker has its client ID, or that `--cf-worker-aud` isn't that of the application for `/api/worker/`.
+  The controller's log has a line that starts with `cf-access:` and says which.
 - **A job that stays queued** needs a connected worker, and its repository in a portfolio.
 - **A lost job** means that its worker stopped reporting.
   Check GitHub before you submit it again, as `implement-issue` may already have opened its pull request.

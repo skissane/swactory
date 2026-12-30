@@ -7,6 +7,11 @@ the token on a GET or HEAD request is checked against the team's public keys,
 its audience and its issuer, and the active user with its email address is
 logged in. No user is ever created, and on any error the person sees the login
 page as usual. Workers' calls to ``/api/worker/`` never log anyone in.
+
+When ``SWACTORY_CF_WORKER_AUD`` is set too, to the AUD of an Access application
+for ``/api/worker/`` alone, a worker may call that API with its service token
+alone: `verify_service_token` gives the token's client ID, which names the
+worker (see `swactory.core.worker_api`).
 """
 
 import logging
@@ -62,8 +67,13 @@ def reset_jwk_client() -> None:
         _jwk_client = None
 
 
-def verify_token(token: str) -> str | None:
-    """The email address that a valid token is for, or None if it isn't valid."""
+def worker_login_is_enabled() -> bool:
+    """Whether workers may log in with a service token alone: the team domain and the workers' AUD are set."""
+    return bool(settings.SWACTORY_CF_ACCESS_TEAM_DOMAIN and settings.SWACTORY_CF_WORKER_AUD)
+
+
+def _decode(token: str, *, aud: str, identity: str) -> str | None:
+    """The non-empty ``identity`` claim of a valid token for the application ``aud``, or None if it isn't valid."""
     team_domain = settings.SWACTORY_CF_ACCESS_TEAM_DOMAIN
     try:
         signing_key = _get_jwk_client(jwks_url(team_domain)).get_signing_key_from_jwt(token)
@@ -71,9 +81,9 @@ def verify_token(token: str) -> str | None:
             token,
             key=signing_key.key,
             algorithms=ALLOWED_ALGORITHMS,
-            audience=settings.SWACTORY_CF_ACCESS_AUD,
+            audience=aud,
             issuer=team_domain,
-            options={"require": ["exp", "iss", "aud", "email"]},
+            options={"require": ["exp", "iss", "aud", identity]},
         )
     except jwt.PyJWKClientConnectionError as error:
         logger.warning("cf-access: can't fetch the public keys: %s", error)
@@ -81,11 +91,28 @@ def verify_token(token: str) -> str | None:
     except jwt.PyJWTError as error:
         logger.info("cf-access: %s", error)
         return None
-    email = payload["email"]
-    if not isinstance(email, str) or not email.strip():
-        logger.info("cf-access: missing email")
+    value = payload[identity]
+    if not isinstance(value, str) or not value.strip():
+        logger.info("cf-access: missing %s", identity)
         return None
-    return email.strip()
+    return value.strip()
+
+
+def verify_token(token: str) -> str | None:
+    """The email address that a valid token is for, or None if it isn't valid."""
+    return _decode(token, aud=settings.SWACTORY_CF_ACCESS_AUD, identity="email")
+
+
+def verify_service_token(token: str) -> str | None:
+    """The client ID of the service token that a valid token for the workers' API is for, or None if it isn't valid.
+
+    Only the Access application for ``/api/worker/`` issues tokens for its AUD,
+    and a service token's names its client ID in ``common_name``, as netrecon's
+    deploy endpoint relies on.
+    """
+    if not worker_login_is_enabled():
+        return None
+    return _decode(token, aud=settings.SWACTORY_CF_WORKER_AUD, identity="common_name")
 
 
 class CloudflareAccessBackend(BaseBackend):

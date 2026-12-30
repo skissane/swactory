@@ -3,7 +3,9 @@
 
 Run it as ``./install/install_worker.py``, without sudo, from a checkout of the
 repository: the worker uses the agents and the ``gh`` login of the user who runs
-it. It asks for the controller's URL and the worker's token the first time.
+it. It asks for the controller's URL and the worker's token the first time, or,
+with no token, for a Cloudflare Access service token that the controller knows
+the worker by.
 ``--uninstall`` (with ``--purge``) removes the service again.
 
 It uses only the standard library and runs on the host's own Python, so it must
@@ -25,6 +27,7 @@ REPO_DIR = Path(__file__).resolve().parent.parent
 SERVICE = "swactory-worker"
 CONTROLLER = re.compile(r"https?://[^\s\"'\\\\$]+")
 TOKEN = re.compile(r"[A-Za-z0-9_-]+")
+CLIENT_ID = re.compile(r"[A-Za-z0-9._-]+")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -71,21 +74,36 @@ class System:
         return getpass.getpass(prompt)
 
 
-def render_env_file(controller: str, token: str) -> str:
-    """The worker's settings, after checking the answers can't break the file."""
+def render_env_file(controller: str, token: str, service_token: tuple[str, str] | None = None) -> str:
+    """The worker's settings, after checking the answers can't break the file.
+
+    ``token`` may be empty if there's a ``service_token``, as its client ID and secret.
+    """
     if not CONTROLLER.fullmatch(controller):
         raise InstallError(f"{controller}: not an http or https URL")
-    if not TOKEN.fullmatch(token):
+    if token and not TOKEN.fullmatch(token):
         raise InstallError("that isn't a worker's token")
+    if service_token is None:
+        if not token:
+            raise InstallError("the worker needs a token or a service token")
+        access = "#SWACTORY_CF_ACCESS_CLIENT_ID=\n#SWACTORY_CF_ACCESS_CLIENT_SECRET=\n"
+    else:
+        client_id, client_secret = service_token
+        if not CLIENT_ID.fullmatch(client_id) or not CLIENT_ID.fullmatch(client_secret):
+            raise InstallError("that isn't a service token's client ID and secret")
+        access = f"SWACTORY_CF_ACCESS_CLIENT_ID={client_id}\nSWACTORY_CF_ACCESS_CLIENT_SECRET={client_secret}\n"
+    token_line = (
+        f"SWACTORY_WORKER_TOKEN={token}"
+        if token
+        else "# Its service token is enough, without a token.\n#SWACTORY_WORKER_TOKEN="
+    )
     return f"""# The swactory worker's settings, written by install_worker.py, which keeps them on later runs.
 SWACTORY_CONTROLLER={controller}
-SWACTORY_WORKER_TOKEN={token}
+{token_line}
 # --isolate runs agents in microVMs. --on-host runs them on this machine, with your credentials.
 SWACTORY_WORKER_OPTIONS=--isolate
 # Behind Cloudflare Access, the client ID and secret of a service token that it lets through to /api/worker/.
-#SWACTORY_CF_ACCESS_CLIENT_ID=
-#SWACTORY_CF_ACCESS_CLIENT_SECRET=
-"""
+{access}"""
 
 
 def quote(path: Path) -> str:
@@ -135,8 +153,13 @@ def install(system: System, paths: Paths) -> None:
     system.run([uv, "sync", "--project", str(REPO_DIR), "--frozen", "--no-dev"])
     if not paths.env_file.exists():
         controller = system.ask("The controller's URL: ").strip()
-        token = system.ask_secret("The worker's token: ").strip()
-        write_private_file(paths.env_file, render_env_file(controller, token))
+        token = system.ask_secret("The worker's token (empty to use only a Cloudflare Access service token): ").strip()
+        service_token = None
+        if not token:
+            client_id = system.ask("The service token's client ID: ").strip()
+            client_secret = system.ask_secret("The service token's client secret: ").strip()
+            service_token = (client_id, client_secret)
+        write_private_file(paths.env_file, render_env_file(controller, token, service_token))
         print(f"Wrote {paths.env_file}")
     paths.unit_file.parent.mkdir(parents=True, exist_ok=True)
     paths.unit_file.write_text(render_unit(REPO_DIR), encoding="utf-8")

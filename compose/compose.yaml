@@ -49,6 +49,7 @@ services:
       # Logging in automatically through Cloudflare Access, on only when both are set.
       SWACTORY_CF_ACCESS_TEAM_DOMAIN: ${SWACTORY_CF_ACCESS_TEAM_DOMAIN:-}
       SWACTORY_CF_ACCESS_AUD: ${SWACTORY_CF_ACCESS_AUD:-}
+      SWACTORY_CF_WORKER_AUD: ${SWACTORY_CF_WORKER_AUD:-}
       # Optional token for checking that repositories exist.
       SWACTORY_GITHUB_TOKEN: ${SWACTORY_GITHUB_TOKEN:-}
       # Optional OAuth App that staff sign the controller in to GitHub with instead.

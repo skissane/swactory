@@ -102,7 +102,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         epilog=(
             f"The worker's token comes from --token-file, or else from ${TOKEN_VARIABLE}."
             f" Behind Cloudflare Access, set ${CF_ACCESS_CLIENT_ID_VARIABLE} and ${CF_ACCESS_CLIENT_SECRET_VARIABLE}"
-            " to a service token's."
+            " to a service token's, which is enough without a token if the controller knows its client ID."
         ),
     )
     parser.add_argument("--controller", metavar="URL", required=True, help="the controller's URL")
@@ -159,15 +159,20 @@ def main(argv: list[str]) -> int:
     except OSError as e:
         logger.error("Couldn't read the token: %s", e)
         return 1
-    if not token:
-        logger.error("There's no token: give --token-file, or set %s.", TOKEN_VARIABLE)
-        return 1
     try:
         service_token = _service_token()
     except ValueError as e:
         logger.error("%s", e)
         return 1
-    controller = Controller(args.controller, token, service_token)
+    if not token and service_token is None:
+        logger.error(
+            "There's no token: give --token-file, or set %s, or a service token's %s and %s.",
+            TOKEN_VARIABLE,
+            CF_ACCESS_CLIENT_ID_VARIABLE,
+            CF_ACCESS_CLIENT_SECRET_VARIABLE,
+        )
+        return 1
+    controller = Controller(args.controller, token or None, service_token)
     try:
         logger.info("Connected to %s as %s.", args.controller, controller.heartbeat())
     except (TokenError, RefusedError) as e:

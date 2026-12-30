@@ -24,9 +24,28 @@ class Worker(models.Model):
     last_seen_at = models.DateTimeField(null=True, blank=True, editable=False)
     # The SHA-256 of its API token (see `worker_tokens`), or null if it has none.
     token_hash = models.CharField(max_length=64, unique=True, null=True, editable=False)
+    cf_access_client_id = models.CharField(
+        "Cloudflare Access client ID",
+        max_length=100,
+        blank=True,
+        default="",
+        validators=[RegexValidator(r"\A[A-Za-z0-9._-]+\Z", "Enter a service token's client ID.")],
+        help_text=(
+            "The client ID of the Cloudflare Access service token that this worker may call the controller with,"
+            " instead of its own token."
+        ),
+    )
 
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["cf_access_client_id"],
+                condition=~models.Q(cf_access_client_id=""),
+                name="worker_unique_cf_access_client_id",
+                violation_error_message="Another worker has this client ID.",
+            ),
+        ]
 
     @override
     def __str__(self) -> str:
