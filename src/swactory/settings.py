@@ -47,6 +47,7 @@ def _env_list(name: str) -> list[str]:
 # The directory for the database and the secret key: /data in the containers
 # (the Dockerfile sets it), else the repository root, for local development.
 SWACTORY_DATA_DIR = _env_path("SWACTORY_DATA_DIR") or BASE_DIR
+SWACTORY_UPGRADE_DIR = _env_path("SWACTORY_UPGRADE_DIR")
 
 
 def _write_new_file_private(path: Path, text: str) -> None:
@@ -213,6 +214,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "swactory.core.version.context",
+                "swactory.core.updates.context",
             ],
         },
     },

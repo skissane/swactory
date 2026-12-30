@@ -16,6 +16,7 @@ def pytest_configure() -> None:
     settings.SWACTORY_GITHUB_TOKEN = settings.SWACTORY_GITHUB_CLIENT_ID = ""
     settings.SWACTORY_CF_ACCESS_TEAM_DOMAIN = settings.SWACTORY_CF_ACCESS_AUD = settings.SWACTORY_CF_WORKER_AUD = ""
     settings.SWACTORY_GITHUB_TOKEN_FILE = None
+    settings.SWACTORY_UPGRADE_DIR = None
     settings.SWACTORY_IMAGE = settings.SWACTORY_COMMIT_ID = ""
 
 

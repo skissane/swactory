@@ -4,6 +4,7 @@ It runs the development server with a database of made-up jobs, and saves PNG
 files of its pages with Playwright (the screenshots dependency group).
 """
 
+import json
 import os
 import socket
 import subprocess
@@ -61,11 +62,36 @@ def add_jobs() -> tuple[int, int]:
     from django.utils import timezone  # noqa: PLC0415
 
     from swactory.core import jobs  # noqa: PLC0415
-    from swactory.core.models import GitHubLogin, Job, Portfolio, PortfolioRepository, Worker  # noqa: PLC0415
+    from swactory.core.models import GitHubLogin, Job, Portfolio, PortfolioRepository, UpdateCheck, Worker  # noqa: PLC0415
 
     user = User.objects.create_superuser("simon", password=PASSWORD)
     GitHubLogin.objects.create(token="gho_only-for-the-screenshots", signed_in_by=user)
     now = timezone.now()
+    UpdateCheck.objects.create(
+        pk=1,
+        checked_at=now,
+        running_sha=os.environ["SWACTORY_COMMIT_ID"],
+        latest_sha="c35e089a" * 5,
+        ahead_by=3,
+        image_published=True,
+    )
+    directory = Path(os.environ["SWACTORY_UPGRADE_DIR"])
+    started = now - timedelta(days=1)
+    (directory / "request").write_text(json.dumps({"requested_at": started.isoformat(), "requested_by": user.username}))
+    (directory / "status.json").write_text(
+        json.dumps(
+            {
+                "state": "ok",
+                "preflight": {"ok": True},
+                "started_at": started.isoformat(),
+                "finished_at": (started + timedelta(seconds=48)).isoformat(),
+                "exit_code": 0,
+                "from_sha": "7b89a240" * 5,
+                "to_sha": os.environ["SWACTORY_COMMIT_ID"],
+            }
+        )
+    )
+    (directory / "upgrade.log").write_text("Installed the controller release.\nController healthy.")
     contents = {"Shop": ["owner/website", "owner/tools", "partner/payments"], "Side projects": ["simon/garden"]}
     for name, repositories in contents.items():
         portfolio = Portfolio.objects.create(name=name)
@@ -165,6 +191,8 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     save("12-admin")
     page.goto(f"{url}/admin/core/job/")
     save("13-admin-jobs")
+    page.goto(f"{url}/upgrade/")
+    save("15-upgrade")
     page.set_viewport_size({"width": 390, "height": 800})
     page.goto(f"{url}/jobs/{running}/")
     save("14-running-job-phone")
@@ -185,6 +213,7 @@ def main() -> int:
         os.environ.update(
             DJANGO_SETTINGS_MODULE="swactory.settings",
             SWACTORY_DATA_DIR=directory,
+            SWACTORY_UPGRADE_DIR=directory,
             SWACTORY_GITHUB_CLIENT_ID="only-for-the-screenshots",
         )
         django.setup()
