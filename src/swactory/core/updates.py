@@ -15,6 +15,7 @@ from swactory.core import version
 from swactory.core.models import UpdateCheck
 
 TTL = timedelta(hours=1)
+LIMIT = 65536
 MANIFEST_TYPES = ", ".join(
     (
         "application/vnd.oci.image.index.v1+json",
@@ -29,10 +30,14 @@ def _fetch(url: str, headers: dict[str, str], method: str = "GET") -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": "swactory", **headers}, method=method)
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
-            return bytes(response.read(65536))
+            body = bytes(response.read(LIMIT + 1))
     except urllib.error.HTTPError as error:
         error.close()
         raise
+    # Cut short, the body would only fail to parse, with an error that doesn't say why.
+    if len(body) > LIMIT:
+        raise ValueError(f"{url} returned more than {LIMIT} bytes.")
+    return body
 
 
 def _published(repo: str, sha: str) -> bool:
@@ -57,9 +62,10 @@ def _published(repo: str, sha: str) -> bool:
 
 def _ahead_by(repo: str, base: str, head: str) -> int:
     """How many commits ``head`` is ahead of ``base``, or 0 if it's behind or has diverged from it."""
+    # GitHub lists the changed files, with their patches, only on the first page, which can make it megabytes.
     data = json.loads(
         _fetch(
-            f"https://api.github.com/repos/{repo}/compare/{base}...{head}?per_page=1",
+            f"https://api.github.com/repos/{repo}/compare/{base}...{head}?per_page=1&page=2",
             {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
         )
     )
