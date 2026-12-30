@@ -44,6 +44,7 @@ LAUNCHD_LABEL = "io.github.skissane.swactory-worker"
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 CONTROLLER = re.compile(r"https?://[^\s\"'\\\\$]+")
 TOKEN = re.compile(r"[A-Za-z0-9_-]+")
+CLIENT_ID = re.compile(r"[A-Za-z0-9._-]+")
 # How many releases to keep besides the current one, for rolling back.
 RELEASES_KEPT = 2
 # How long to wait for launchd to unload the worker, which gives its jobs about a minute to stop.
@@ -181,21 +182,36 @@ class System:
 # --- The settings and the service ---------------------------------------------------------------------------------
 
 
-def render_env_file(controller: str, token: str) -> str:
-    """The worker's settings, after checking the answers can't break the file."""
+def render_env_file(controller: str, token: str, service_token: tuple[str, str] | None = None) -> str:
+    """The worker's settings, after checking the answers can't break the file.
+
+    ``token`` may be empty if there's a ``service_token``, as its client ID and secret.
+    """
     if not CONTROLLER.fullmatch(controller):
         raise InstallError(f"{controller}: not an http or https URL")
-    if not TOKEN.fullmatch(token):
+    if token and not TOKEN.fullmatch(token):
         raise InstallError("that isn't a worker's token")
+    if service_token is None:
+        if not token:
+            raise InstallError("the worker needs a token or a service token")
+        access = "#SWACTORY_CF_ACCESS_CLIENT_ID=\n#SWACTORY_CF_ACCESS_CLIENT_SECRET=\n"
+    else:
+        client_id, client_secret = service_token
+        if not CLIENT_ID.fullmatch(client_id) or not CLIENT_ID.fullmatch(client_secret):
+            raise InstallError("that isn't a service token's client ID and secret")
+        access = f"SWACTORY_CF_ACCESS_CLIENT_ID={client_id}\nSWACTORY_CF_ACCESS_CLIENT_SECRET={client_secret}\n"
+    token_line = (
+        f"SWACTORY_WORKER_TOKEN={token}"
+        if token
+        else "# Its service token is enough, without a token.\n#SWACTORY_WORKER_TOKEN="
+    )
     return f"""# The swactory worker's settings, written by swactory worker-install, which keeps them on later runs.
 SWACTORY_CONTROLLER={controller}
-SWACTORY_WORKER_TOKEN={token}
+{token_line}
 # --isolate runs agents in microVMs. --on-host runs them on this machine, with your credentials.
 SWACTORY_WORKER_OPTIONS=--isolate
 # Behind Cloudflare Access, the client ID and secret of a service token that it lets through to /api/worker/.
-#SWACTORY_CF_ACCESS_CLIENT_ID=
-#SWACTORY_CF_ACCESS_CLIENT_SECRET=
-"""
+{access}"""
 
 
 def parse_env_file(text: str) -> dict[str, str]:
@@ -380,6 +396,9 @@ def make_release(system: System, paths: Paths, commit: str) -> Path:
             str(release),
             "--frozen",
             "--no-dev",
+            # The worker runs the repoutils of the release, the version in uv.lock, which nothing else changes.
+            "--group",
+            "repoutils",
             "--no-editable",
             "--managed-python",
             "--compile-bytecode",
@@ -451,8 +470,13 @@ def set_up(system: System, paths: Paths, commit: str) -> None:
     """Point ``current`` at this release, write the settings and the service, and (re)start the worker."""
     if not paths.env_file.exists():
         controller = system.ask("The controller's URL: ").strip()
-        token = system.ask_secret("The worker's token: ").strip()
-        write_private_file(paths.env_file, render_env_file(controller, token))
+        token = system.ask_secret("The worker's token (empty to use only a Cloudflare Access service token): ").strip()
+        service_token = None
+        if not token:
+            client_id = system.ask("The service token's client ID: ").strip()
+            client_secret = system.ask_secret("The service token's client secret: ").strip()
+            service_token = (client_id, client_secret)
+        write_private_file(paths.env_file, render_env_file(controller, token, service_token))
         system.say(f"Wrote {paths.env_file}")
     check_options(system, paths)
     link(paths.current, paths.releases_dir / commit)

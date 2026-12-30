@@ -55,6 +55,8 @@ class FakeSystem(install.System):
         tarballs: Mapping[str, bytes] | None = None,
         controller: str = "https://swactory.example.com",
         token: str = "swactory_worker_abc-1",
+        client_id: str = "0123abcd.access",
+        client_secret: str = "c0ffee",
         release_rc: int = 0,
     ) -> None:
         self.system = system
@@ -68,6 +70,8 @@ class FakeSystem(install.System):
         self.responses = {HEAD_URL: head} | {tarball_url(commit): body for commit, body in served.items()}
         self.controller = controller
         self.token = token
+        self.client_id = client_id
+        self.client_secret = client_secret
         self.release_rc = release_rc
         self.questions = 0
         self.commands: list[str] = []
@@ -131,12 +135,12 @@ class FakeSystem(install.System):
     @override
     def ask(self, prompt: str) -> str:
         self.questions += 1
-        return f" {self.controller} "
+        return f" {self.client_id if 'client ID' in prompt else self.controller} "
 
     @override
     def ask_secret(self, prompt: str) -> str:
         self.questions += 1
-        return self.token
+        return self.client_secret if "client secret" in prompt else self.token
 
     @override
     def say(self, message: str) -> None:
@@ -174,7 +178,8 @@ def test_install_makes_the_release_and_hands_off_to_it(tmp_path: Path) -> None:
 
     release = paths.releases_dir / COMMIT
     assert system.commands == [
-        f"/usr/bin/uv sync --project {release} --frozen --no-dev --no-editable --managed-python --compile-bytecode",
+        f"/usr/bin/uv sync --project {release} --frozen --no-dev --group repoutils --no-editable --managed-python"
+        " --compile-bytecode",
     ]
     assert system.environments == [{"UV_PROJECT_ENVIRONMENT": None, "UV_PYTHON_INSTALL_DIR": str(paths.python_dir)}]
     assert system.release_calls == [(release / ".venv/bin/swactory", ["worker-install", "--target", COMMIT])]
@@ -385,11 +390,38 @@ def test_the_unit() -> None:
     assert "\nKillMode=mixed\n" in unit
 
 
-@pytest.mark.parametrize(("controller", "token"), [("swactory.example.com", "abc"), ("https://x", "two\nlines")])
-def test_bad_answers(tmp_path: Path, controller: str, token: str) -> None:
+@pytest.mark.parametrize(
+    "system",
+    [
+        FakeSystem(controller="swactory.example.com", token="abc"),
+        FakeSystem(controller="https://x", token="two\nlines"),
+        FakeSystem(token="", client_id=""),
+        FakeSystem(token="", client_secret="a=b"),
+    ],
+)
+def test_bad_answers(tmp_path: Path, system: FakeSystem) -> None:
     make_release(install.Paths(tmp_path), COMMIT)
-    assert run_main(FakeSystem(controller=controller, token=token), tmp_path, release=COMMIT) == 1
+    assert run_main(system, tmp_path, release=COMMIT) == 1
     assert not install.Paths(tmp_path).env_file.exists()
+
+
+def test_a_service_token_alone(tmp_path: Path) -> None:
+    paths = install.Paths(tmp_path)
+    make_release(paths, COMMIT)
+    system = FakeSystem(token=" ")
+    assert run_main(system, tmp_path, f"--target={COMMIT}", release=COMMIT) == 0
+    assert system.questions == 4
+    assert install.parse_env_file(paths.env_file.read_text()) == {
+        "SWACTORY_CONTROLLER": "https://swactory.example.com",
+        "SWACTORY_WORKER_OPTIONS": "--isolate",
+        "SWACTORY_CF_ACCESS_CLIENT_ID": "0123abcd.access",
+        "SWACTORY_CF_ACCESS_CLIENT_SECRET": "c0ffee",
+    }
+
+
+def test_settings_need_a_token_or_a_service_token() -> None:
+    with pytest.raises(install.InstallError, match="needs a token or a service token"):
+        install.render_env_file("https://swactory.example.com", "")
 
 
 def test_worker_service(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -225,3 +225,31 @@ def test_the_admin_issues_and_revokes_tokens(post: Post, worker: Worker, admin_c
     response = admin_client.post(path, {"action": "revoke_tokens", "_selected_action": both}, follow=True)
     assert "Tokens revoked: 1." in response.content.decode()
     assert post("heartbeat", token=token).status_code == 401
+
+
+def test_the_worker_token_command_sets_a_client_id(capsys: pytest.CaptureFixture[str], worker: Worker) -> None:
+    call_command("worker_token", "new", "--cf-client-id", " abc.access ")
+    assert "Added worker new. Set new's service token client ID." in capsys.readouterr().err
+    assert Worker.objects.get(name="new").cf_access_client_id == "abc.access"
+    with pytest.raises(CommandError, match="Another worker has this client ID"):
+        call_command("worker_token", "box", "--cf-client-id", "abc.access")
+    with pytest.raises(CommandError, match="Enter a service token's client ID"):
+        call_command("worker_token", "box", "--cf-client-id", "a b")
+    call_command("worker_token", "new", "--cf-client-id", "")
+    assert "Cleared new's service token client ID." in capsys.readouterr().err
+    # Any number of workers may have none.
+    assert Worker.objects.filter(cf_access_client_id="").count() == 2
+    assert capsys.readouterr().out == ""
+
+
+def test_the_admin_sets_a_client_id(worker: Worker, admin_client: Client) -> None:
+    Worker.objects.create(name="other", cf_access_client_id="abc.access")
+    path = f"/admin/core/worker/{worker.pk}/change/"
+    form = {"name": "box", "enabled": "on"}
+    response = admin_client.post(path, {**form, "cf_access_client_id": "abc.access"})
+    assert "Another worker has this client ID." in response.content.decode()
+    response = admin_client.post(path, {**form, "cf_access_client_id": " def.access "})
+    assert response.status_code == 302
+    worker.refresh_from_db()
+    assert worker.cf_access_client_id == "def.access"
+    assert "Has a service token" in admin_client.get("/admin/core/worker/").content.decode()

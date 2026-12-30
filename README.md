@@ -68,7 +68,7 @@ To run a worker without `just`, put the token in a file that only you can read:
 uv run swactory worker --controller http://127.0.0.1:8387 --token-file worker-token --isolate
 ```
 
-It needs `repoutils` on its `PATH`, or a command for it in `--repoutils`.
+It runs the `repoutils` of its own environment, the version that `uv.lock` pins, unless `--repoutils` gives another command.
 With `--isolate` its agents run in microVMs, and with `--on-host` they run on the machine itself, with its credentials.
 These options belong to the worker's owner, so the controller can't change them.
 A controller on another machine needs an `https` URL, unless you pass `--allow-http`.

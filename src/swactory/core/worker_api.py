@@ -4,6 +4,7 @@ A worker calls the controller, never the other way round. Every call can be
 repeated safely, so a worker that gets no answer sends it again.
 """
 
+import logging
 from typing import Annotated, override
 
 from django.http import HttpRequest
@@ -14,8 +15,10 @@ from ninja.security import HttpBearer
 from pydantic import AwareDatetime
 
 from swactory import protocol
-from swactory.core import jobs, worker_tokens
+from swactory.core import cf_access, jobs, worker_tokens
 from swactory.core.models import Job, Worker
+
+logger = logging.getLogger(__name__)
 
 # The largest number that fits in the database's integer columns.
 _MAX_INTEGER = 2**31 - 1
@@ -28,20 +31,46 @@ class WorkerRequest(HttpRequest):
 
 
 class WorkerAuth(HttpBearer):
-    """Lets in a worker's token, making the worker `request.auth` and noting that it was seen.
+    """Lets in a worker, making it `request.auth` and noting that it was seen.
+
+    A worker shows either its own token, as a bearer token, or, when Cloudflare
+    Access login for workers is on, a service token whose client ID is the
+    worker's, which Access vouches for in its JWT. A bearer token that isn't a
+    worker's is refused, whatever else the request has.
 
     A disabled worker still gets in, so that it can report on the jobs it has.
     """
 
     @override
-    def authenticate(self, request: HttpRequest, token: str) -> Worker | None:
-        worker = worker_tokens.find(token)
+    def __call__(self, request: HttpRequest) -> Worker | None:
+        if request.headers.get(self.header):
+            worker: Worker | None = super().__call__(request)
+        else:
+            worker = _service_token_worker(request)
         if worker is not None:
             worker.last_seen_at = timezone.now()
             worker.save(update_fields=["last_seen_at"])
             # No other process watches for workers that go quiet, so each call from one checks on the rest.
             jobs.expire_leases()
         return worker
+
+    @override
+    def authenticate(self, request: HttpRequest, token: str) -> Worker | None:
+        return worker_tokens.find(token)
+
+
+def _service_token_worker(request: HttpRequest) -> Worker | None:
+    """The worker whose service token Cloudflare Access let this request through with, if any."""
+    token = request.headers.get(cf_access.HEADER_NAME)
+    if not token:
+        return None
+    client_id = cf_access.verify_service_token(token)
+    if client_id is None:
+        return None
+    worker = Worker.objects.filter(cf_access_client_id=client_id).first()
+    if worker is None:
+        logger.info("cf-access: no worker has the service token's client ID")
+    return worker
 
 
 router = Router(auth=WorkerAuth(), tags=["worker"])

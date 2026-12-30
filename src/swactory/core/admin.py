@@ -82,13 +82,17 @@ class PortfolioAdmin(admin.ModelAdmin[Portfolio]):
 
 @admin.register(Worker)
 class WorkerAdmin(admin.ModelAdmin[Worker]):
-    list_display = ("name", "enabled", "has_token", "last_seen_at")
+    list_display = ("name", "enabled", "has_token", "has_service_token", "last_seen_at")
     readonly_fields = ("created_at", "last_seen_at", "has_token")
     actions = ("issue_token", "revoke_tokens")
 
     @admin.display(boolean=True, description="Has a token")
     def has_token(self, worker: Worker) -> bool:
         return worker.token_hash is not None
+
+    @admin.display(boolean=True, description="Has a service token")
+    def has_service_token(self, worker: Worker) -> bool:
+        return bool(worker.cf_access_client_id)
 
     @admin.action(description="Issue a new token for the selected worker", permissions=["change"])
     def issue_token(self, request: HttpRequest, queryset: QuerySet[Worker]) -> HttpResponse | None:

@@ -117,6 +117,7 @@ PASSWORD_KEY = "SWACTORY_INITIAL_ADMIN_PASSWORD"
 PUBLIC_HOSTS_KEY = "SWACTORY_PUBLIC_HOSTS"
 CF_ACCESS_TEAM_KEY = "SWACTORY_CF_ACCESS_TEAM_DOMAIN"
 CF_ACCESS_AUD_KEY = "SWACTORY_CF_ACCESS_AUD"
+CF_WORKER_AUD_KEY = "SWACTORY_CF_WORKER_AUD"
 ADMIN_EMAIL_KEY = "SWACTORY_ADMIN_EMAIL"
 GITHUB_TOKEN_KEY = "SWACTORY_GITHUB_TOKEN"
 GITHUB_CLIENT_ID_KEY = "SWACTORY_GITHUB_CLIENT_ID"
@@ -166,6 +167,7 @@ def render_env_file(values: Mapping[str, str]) -> str:
         PUBLIC_HOSTS_KEY,
         CF_ACCESS_TEAM_KEY,
         CF_ACCESS_AUD_KEY,
+        CF_WORKER_AUD_KEY,
         ADMIN_EMAIL_KEY,
         GITHUB_TOKEN_KEY,
         GITHUB_CLIENT_ID_KEY,
@@ -524,12 +526,22 @@ def parse_cf_access_team(text: str) -> str:
     return f"https://{host.lower()}"
 
 
-def parse_cf_access_aud(text: str) -> str:
-    """``--cf-access-aud``'s AUD tag of a Cloudflare Access application."""
+def parse_aud(flag: str, text: str) -> str:
+    """``flag``'s AUD tag of a Cloudflare Access application."""
     value = text.strip()
     if any(char.isspace() for char in value):
-        raise InstallError(f"--cf-access-aud: {value}: must not contain whitespace")
+        raise InstallError(f"{flag}: {value}: must not contain whitespace")
     return value
+
+
+def parse_cf_access_aud(text: str) -> str:
+    """``--cf-access-aud``'s AUD tag: the hostname's Access application's."""
+    return parse_aud("--cf-access-aud", text)
+
+
+def parse_cf_worker_aud(text: str) -> str:
+    """``--cf-worker-aud``'s AUD tag: the Access application's for ``/api/worker/`` alone."""
+    return parse_aud("--cf-worker-aud", text)
 
 
 def parse_admin_email(text: str) -> str:
@@ -568,6 +580,7 @@ def build_env(
     public_hosts: str | None,
     cf_access_team: str | None,
     cf_access_aud: str | None,
+    cf_worker_aud: str | None,
     admin_email: str | None,
     github_token: str | None,
     github_client_id: str | None,
@@ -607,6 +620,7 @@ def build_env(
         (PUBLIC_HOSTS_KEY, public_hosts, parse_public_hosts),
         (CF_ACCESS_TEAM_KEY, cf_access_team, parse_cf_access_team),
         (CF_ACCESS_AUD_KEY, cf_access_aud, parse_cf_access_aud),
+        (CF_WORKER_AUD_KEY, cf_worker_aud, parse_cf_worker_aud),
         (ADMIN_EMAIL_KEY, admin_email, parse_admin_email),
         (GITHUB_TOKEN_KEY, github_token, parse_github_token),
         (GITHUB_CLIENT_ID_KEY, github_client_id, parse_github_client_id),
@@ -644,6 +658,14 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         "--cf-access-aud",
         metavar="AUD",
         help="the AUD tag of that Cloudflare Access application, kept until given again ('' for none)",
+    )
+    parser.add_argument(
+        "--cf-worker-aud",
+        metavar="AUD",
+        help=(
+            "the AUD tag of a Cloudflare Access application for /api/worker/ alone, which lets workers call with"
+            " their service tokens alone, kept until given again ('' for none)"
+        ),
     )
     parser.add_argument(
         "--admin-email",
@@ -755,6 +777,7 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         public_hosts=args.public_hosts,
         cf_access_team=args.cf_access_team,
         cf_access_aud=args.cf_access_aud,
+        cf_worker_aud=args.cf_worker_aud,
         admin_email=args.admin_email,
         github_token=args.github_token,
         github_client_id=args.github_client_id,

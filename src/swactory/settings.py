@@ -124,6 +124,8 @@ def _env_cf_access_aud(name: str) -> str:
 # Logging in automatically through Cloudflare Access (see swactory.core.cf_access), on only when both are set.
 SWACTORY_CF_ACCESS_TEAM_DOMAIN = _env_cf_access_team_domain("SWACTORY_CF_ACCESS_TEAM_DOMAIN")
 SWACTORY_CF_ACCESS_AUD = _env_cf_access_aud("SWACTORY_CF_ACCESS_AUD")
+# The AUD of the Access application for /api/worker/ alone, whose tokens name a worker's service token.
+SWACTORY_CF_WORKER_AUD = _env_cf_access_aud("SWACTORY_CF_WORKER_AUD")
 
 
 # The UI is published on the host's loopback address only, so it's reached

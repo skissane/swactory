@@ -1,5 +1,6 @@
 import http.server
 import signal
+import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -108,6 +109,17 @@ def test_a_service_token_is_sent(server: Server) -> None:
     assert "cf-access-client-secret" not in without
 
 
+def test_a_service_token_alone(server: Server) -> None:
+    server.answer = Answer(200, b'{"name": "w"}')
+    Controller(server.url, None, ServiceToken("id.access", "secret")).heartbeat()
+    (headers,) = server.headers
+    assert "authorization" not in headers
+    assert headers["cf-access-client-id"] == "id.access"
+    server.answer = Answer(401)
+    with pytest.raises(TokenError, match="check that the worker has its client ID"):
+        Controller(server.url, None, ServiceToken("id.access", "secret")).heartbeat()
+
+
 def test_cloudflare_access_sends_the_worker_to_its_login_page(server: Server) -> None:
     server.answer = Answer(302, location="https://team.cloudflareaccess.com/cdn-cgi/access/login/swactory.example.com")
     with pytest.raises(CallError, match="Cloudflare Access didn't let this worker through"):
@@ -138,6 +150,8 @@ def test_bad_options(args: list[str], message: str, capsys: pytest.CaptureFixtur
 
 def test_no_token(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(TOKEN_VARIABLE, raising=False)
+    monkeypatch.delenv(CF_ACCESS_CLIENT_ID_VARIABLE, raising=False)
+    monkeypatch.delenv(CF_ACCESS_CLIENT_SECRET_VARIABLE, raising=False)
     args = [*ARGS, "--controller", server.url]
     assert cli(args) == 1
     assert cli([*args, "--token-file", str(tmp_path / "missing")]) == 1
@@ -155,6 +169,18 @@ def test_half_a_service_token(
     assert cli([*ARGS, "--controller", server.url]) == 1
     assert "or neither" in caplog.text
     assert server.paths == []
+
+
+def test_a_service_token_without_a_token(
+    server: Server, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv(TOKEN_VARIABLE, raising=False)
+    monkeypatch.setenv(CF_ACCESS_CLIENT_ID_VARIABLE, "id.access")
+    monkeypatch.setenv(CF_ACCESS_CLIENT_SECRET_VARIABLE, "secret")
+    server.answer = Answer(401)
+    assert cli([*ARGS, "--controller", server.url]) == 1
+    assert "doesn't accept this worker's service token" in caplog.text
+    assert "authorization" not in server.headers[0]
 
 
 def test_a_refused_token(server: Server, tmp_path: Path) -> None:
@@ -184,3 +210,18 @@ def test_running(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert cli(args) == 0
     assert used == [3, 3]
     assert server.headers[0]["cf-access-client-id"] == "id.access"
+
+
+def test_the_bundled_repoutils_by_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The worker runs the repoutils next to its own Python, which uv.lock pins, not whatever is on PATH."""
+    bin_dir = tmp_path / "a venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    repoutils = bin_dir / "repoutils"
+    repoutils.write_text("#!/bin/sh\n")
+    repoutils.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
+    args = main._parse_args(["--controller", "https://example.com", "--isolate"])
+    assert args.repoutils == [str(repoutils)]
+    repoutils.unlink()
+    with pytest.raises(SystemExit):
+        main._parse_args(["--controller", "https://example.com", "--isolate"])

@@ -15,7 +15,7 @@ class CallError(Exception):
 
 
 class TokenError(CallError):
-    """The controller doesn't accept the worker's token."""
+    """The controller doesn't accept the worker's token, or its service token if it has no token."""
 
 
 class RefusedError(Exception):
@@ -53,11 +53,19 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 
 
 class Controller:
-    """The controller at url."""
+    """The controller at url, which knows the worker by its token or, with none, by its service token."""
 
-    def __init__(self, url: str, token: str, service_token: ServiceToken | None = None) -> None:
+    def __init__(self, url: str, token: str | None, service_token: ServiceToken | None = None) -> None:
         self._url = url.rstrip("/")
-        self._headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        self._headers = {"Content-Type": "application/json"}
+        if token is not None:
+            self._headers["Authorization"] = f"Bearer {token}"
+            self._refused = "The controller doesn't accept this worker's token."
+        else:
+            self._refused = (
+                "The controller doesn't accept this worker's service token: check that the worker has its client ID,"
+                " and that the controller has the AUD of the Access application for /api/worker/."
+            )
         if service_token is not None:
             self._headers["CF-Access-Client-Id"] = service_token.client_id
             self._headers["CF-Access-Client-Secret"] = service_token.client_secret
@@ -94,7 +102,7 @@ class Controller:
             with e:
                 detail = f"HTTP {e.code}: {e.read(500).decode(errors='replace')}"
             if e.code == 401:
-                raise TokenError("The controller doesn't accept this worker's token.") from e
+                raise TokenError(self._refused) from e
             if e.code in (302, 303) and "/cdn-cgi/access/login" in e.headers.get("Location", ""):
                 # Cloudflare Access sends whatever it doesn't let through to its login page.
                 raise CallError(
