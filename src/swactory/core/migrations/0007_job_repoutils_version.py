@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("core", "0005_worker_cf_access_client_id"),
+        ("core", "0006_upgraderecord_updatecheck"),
     ]
 
     operations = [
