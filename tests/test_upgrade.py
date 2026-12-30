@@ -250,3 +250,18 @@ def test_check_kept_for_running_commit(host: Path, admin_client: Client, setting
     check = UpdateCheck.objects.get()
     assert (check.running_sha, check.ahead_by, check.image_published) == ("c" * 40, 0, False)
     assert b"Update available" not in admin_client.get("/upgrade/").content
+
+
+def test_request_not_written(host: Path, admin_client: Client) -> None:
+    offer_update()
+    with patch.object(Path, "write_text", side_effect=PermissionError):
+        response = admin_client.post("/upgrade/start/")
+    assert response.status_code == 503
+    assert b"request file mount" in response.content
+
+
+def test_check_refreshes_upgrade_page(host: Path, admin_client: Client) -> None:
+    """On the Upgrade page itself, a check reloads the page, whose button depends on it."""
+    with patch.object(updates, "_fetch", side_effect=TimeoutError):
+        response = admin_client.post("/upgrade/check/", {"refresh": "1"}, headers={"HX-Request": "true"})
+    assert response.headers["HX-Refresh"] == "true"
