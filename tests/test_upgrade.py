@@ -187,7 +187,7 @@ def test_update(host: Path, admin_client: Client, settings: Settings) -> None:
     with patch.object(updates, "_fetch", side_effect=answers) as fetch:
         response = admin_client.post("/upgrade/check/", headers={"HX-Request": "true"})
         assert b"Update available" in response.content
-        assert fetch.call_args_list[1].args[0].endswith(f"/compare/{'b' * 40}...{SHA}?per_page=1")
+        assert fetch.call_args_list[1].args[0].endswith(f"/compare/{'b' * 40}...{SHA}?per_page=1&page=2")
         assert fetch.call_args.args[0].endswith("/manifests/sha-" + SHA)
         assert fetch.call_args.args[2] == "HEAD"
     html = admin_client.get("/upgrade/").content
@@ -211,6 +211,14 @@ def test_manifest(host: Path, admin_client: Client, code: int) -> None:
     html = admin_client.get("/upgrade/").content
     assert (b"Image not published" if code == 404 else b"Check failed") in html
     assert b"Upgrade controller" not in html
+
+
+@pytest.mark.django_db
+def test_response_too_large(settings: Settings) -> None:
+    """A response past the limit fails the check, saying so, rather than being cut short."""
+    with patch("urllib.request.urlopen", return_value=BytesIO(b"a" * (updates.LIMIT + 1))):
+        updates.check_for_update()
+    assert UpdateCheck.objects.get().error.endswith(f"/commits/main returned more than {updates.LIMIT} bytes.")
 
 
 @pytest.mark.django_db
