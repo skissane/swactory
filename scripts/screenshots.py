@@ -67,7 +67,14 @@ def add_jobs() -> tuple[int, int]:
     user = User.objects.create_superuser("simon", password=PASSWORD)
     GitHubLogin.objects.create(token="gho_only-for-the-screenshots", signed_in_by=user)
     now = timezone.now()
-    UpdateCheck.objects.create(pk=1, checked_at=now, latest_sha="c35e089a" * 5, image_published=True)
+    UpdateCheck.objects.create(
+        pk=1,
+        checked_at=now,
+        running_sha=os.environ["SWACTORY_COMMIT_ID"],
+        latest_sha="c35e089a" * 5,
+        ahead_by=3,
+        image_published=True,
+    )
     directory = Path(os.environ["SWACTORY_UPGRADE_DIR"])
     started = now - timedelta(days=1)
     (directory / "request").write_text(json.dumps({"requested_at": started.isoformat(), "requested_by": user.username}))

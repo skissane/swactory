@@ -11,6 +11,7 @@ from django.db import transaction
 from django.utils import timezone
 from pydantic import AwareDatetime, BaseModel, ValidationError
 
+from swactory.core import updates
 from swactory.core.models import UpgradeRecord
 
 PICKUP_TIMEOUT = timedelta(seconds=30)
@@ -20,17 +21,11 @@ MAX_LOG_BYTES = 128 * 1024
 class Preflight(BaseModel, strict=True):
     ok: bool
     reason: str | None = None
-    dirty: bool | None = None
-    branch: str | None = "main"
 
     def problem(self) -> str:
-        if not self.ok and self.reason:
-            return self.reason
-        if self.dirty:
-            return "The checkout has uncommitted changes."
-        if self.branch != "main":
-            return "The checkout must be on main."
-        return "" if self.ok else "Host preflight failed."
+        if self.ok:
+            return ""
+        return self.reason or "Host preflight failed."
 
 
 class HostStatus(BaseModel, strict=True):
@@ -46,6 +41,8 @@ class HostStatus(BaseModel, strict=True):
 class UpgradeRequest(BaseModel, strict=True):
     requested_at: AwareDatetime
     requested_by: str = ""
+    # The commit the page offered, which the host installs rather than main's head when it gets the request.
+    target_sha: str = ""
 
 
 @dataclass(frozen=True)
@@ -141,9 +138,10 @@ def read_status() -> Snapshot:
 def request_upgrade(username: str) -> bool:
     """Serialize the check and write across web processes with SQLite's immediate transaction."""
     directory = settings.SWACTORY_UPGRADE_DIR
-    if directory is None or not read_status().can_upgrade:
+    target = updates.available_update()
+    if directory is None or not target or not read_status().can_upgrade:
         return False
-    payload = UpgradeRequest(requested_at=timezone.now(), requested_by=username)
+    payload = UpgradeRequest(requested_at=timezone.now(), requested_by=username, target_sha=target)
     # A bind-mounted file must keep its inode. Closing it triggers the systemd path unit.
     path = directory / "request"
     path.write_text(payload.model_dump_json() + "\n", encoding="utf-8")

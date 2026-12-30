@@ -31,7 +31,9 @@ class Migration(migrations.Migration):
             fields=[
                 ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
                 ("checked_at", models.DateTimeField()),
+                ("running_sha", models.CharField(blank=True, max_length=40)),
                 ("latest_sha", models.CharField(blank=True, max_length=40)),
+                ("ahead_by", models.PositiveIntegerField(default=0)),
                 ("image_published", models.BooleanField(default=False)),
                 ("error", models.TextField(blank=True)),
             ],

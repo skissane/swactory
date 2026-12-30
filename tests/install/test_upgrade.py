@@ -500,14 +500,26 @@ def test_service_exception_still_writes_failed_status(tmp_path: Path) -> None:
     assert final["finished_at"] is not None
 
 
-def test_service_ignores_requested_target(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("request_text", "expected"),
+    [
+        (json.dumps({"target_sha": NEW_COMMIT}), ["--target", NEW_COMMIT]),
+        (json.dumps({"target_sha": "abc1234"}), []),
+        (json.dumps({"target_sha": "--build"}), []),
+        (json.dumps([NEW_COMMIT]), []),
+        ("", []),
+        (None, []),
+    ],
+)
+def test_service_passes_requests_target(tmp_path: Path, request_text: str | None, expected: list[str]) -> None:
     upgrade_dir = tmp_path / "upgrade"
     upgrade_dir.mkdir()
-    (upgrade_dir / "request").write_text(json.dumps({"target_sha": NEW_COMMIT}))
+    if request_text is not None:
+        (upgrade_dir / "request").write_text(request_text)
     system = FakeSystem()
     status, _, _ = service(system, tmp_path)
     assert status == 0
-    assert system.logged_calls[0][0] == [str(tmp_path / "swactory-upgrade")]
+    assert system.logged_calls[0][0] == [str(tmp_path / "swactory-upgrade"), *expected]
 
 
 @pytest.mark.parametrize(

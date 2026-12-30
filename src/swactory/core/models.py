@@ -248,10 +248,13 @@ class GitHubLogin(models.Model):
 
 
 class UpdateCheck(models.Model):
-    """The last check of main and its container image, shared by staff."""
+    """The last check of main and its container image, shared by staff, for the commit that was running."""
 
     checked_at = models.DateTimeField()
+    running_sha = models.CharField(max_length=40, blank=True)
     latest_sha = models.CharField(max_length=40, blank=True)
+    # Commits main is ahead of running_sha by: 0 if it's the same, behind or diverged.
+    ahead_by = models.PositiveIntegerField(default=0)
     image_published = models.BooleanField(default=False)
     error = models.TextField(blank=True)
 

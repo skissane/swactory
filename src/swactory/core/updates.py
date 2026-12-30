@@ -55,9 +55,27 @@ def _published(repo: str, sha: str) -> bool:
     return True
 
 
+def _ahead_by(repo: str, base: str, head: str) -> int:
+    """How many commits ``head`` is ahead of ``base``, or 0 if it's behind or has diverged from it."""
+    data = json.loads(
+        _fetch(
+            f"https://api.github.com/repos/{repo}/compare/{base}...{head}?per_page=1",
+            {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"},
+        )
+    )
+    status = data.get("status") if isinstance(data, dict) else None
+    ahead_by = data.get("ahead_by") if isinstance(data, dict) else None
+    if not isinstance(status, str) or not isinstance(ahead_by, int):
+        raise ValueError("GitHub returned an invalid comparison.")
+    return ahead_by if status == "ahead" else 0
+
+
 def check_for_update() -> None:
+    """Check main against the running commit, which the result is kept for, so an upgrade makes it stale."""
     repo = settings.SWACTORY_GITHUB_REPO
+    running = version.running_sha()
     latest = ""
+    ahead_by = 0
     published = False
     problem = ""
     try:
@@ -72,13 +90,36 @@ def check_for_update() -> None:
         if not re.fullmatch("[0-9a-f]{40}", sha):
             raise ValueError("GitHub returned an invalid commit.")
         latest = sha
-        published = _current(sha) or _published(repo, sha)
+        # Main may be behind the running commit, as when the host installed a newer one than this checked.
+        if running and not _current(sha):
+            ahead_by = _ahead_by(repo, running, sha)
+        published = _current(sha) or (ahead_by > 0 and _published(repo, sha))
     except (OSError, ValueError, HTTPException) as error:
         problem = str(error) or "Update check failed."
     UpdateCheck.objects.update_or_create(
         pk=1,
-        defaults={"checked_at": timezone.now(), "latest_sha": latest, "image_published": published, "error": problem},
+        defaults={
+            "checked_at": timezone.now(),
+            "running_sha": running,
+            "latest_sha": latest,
+            "ahead_by": ahead_by,
+            "image_published": published,
+            "error": problem,
+        },
     )
+
+
+def latest_check() -> UpdateCheck | None:
+    """The last check, if it was made for the running commit."""
+    return UpdateCheck.objects.filter(running_sha=version.running_sha()).first()
+
+
+def available_update() -> str:
+    """The commit on main to upgrade to, or ``""`` if there's none."""
+    check = latest_check()
+    if check and check.latest_sha and check.ahead_by and check.image_published and version.running_sha():
+        return check.latest_sha
+    return ""
 
 
 def _current(sha: str) -> bool:
@@ -89,16 +130,10 @@ def _current(sha: str) -> bool:
 def context(request: HttpRequest) -> dict[str, object]:
     if not request.user.is_staff:
         return {}
-    check = UpdateCheck.objects.first()
+    check = latest_check()
     return {
         "check": check,
         "commit_base": settings.SWACTORY_COMMIT_URL_BASE,
-        "update_available": bool(
-            check
-            and check.latest_sha
-            and check.image_published
-            and version.running_sha()
-            and not _current(check.latest_sha)
-        ),
+        "update_available": bool(available_update()),
         "update_check_stale": not check or timezone.now() - check.checked_at >= TTL,
     }

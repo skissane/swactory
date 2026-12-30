@@ -33,6 +33,24 @@ def write_status(directory: Path, state: str = "idle", **fields: object) -> None
     (directory / "status.json").write_text(json.dumps({"state": state, "preflight": {"ok": True}, **fields}))
 
 
+def offer_update(running: str = "b" * 40) -> None:
+    """A check, made while ``running`` ran, that found SHA ahead of it with its image published."""
+    UpdateCheck.objects.update_or_create(
+        pk=1,
+        defaults={
+            "checked_at": timezone.now(),
+            "running_sha": running,
+            "latest_sha": SHA,
+            "ahead_by": 2,
+            "image_published": True,
+        },
+    )
+
+
+def compare(status: str, ahead_by: int) -> bytes:
+    return json.dumps({"status": status, "ahead_by": ahead_by}).encode()
+
+
 def test_unavailable(settings: Settings, tmp_path: Path) -> None:
     assert upgrade.read_status().state == "unconfigured"
     assert upgrade.read_log() == ("", False)
@@ -56,11 +74,10 @@ def test_unavailable(settings: Settings, tmp_path: Path) -> None:
     [
         ({"ok": False, "reason": "no release"}, "no release"),
         ({"ok": False}, "preflight failed"),
-        ({"ok": True, "dirty": True}, "uncommitted changes"),
-        ({"ok": True, "branch": "topic"}, "main"),
     ],
 )
 def test_preflight(host: Path, admin_client: Client, preflight: dict[str, object], reason: str) -> None:
+    offer_update()
     write_status(host, preflight=preflight)
     assert reason in upgrade.read_status().reason
     admin_client.post("/upgrade/start/")
@@ -78,11 +95,16 @@ def test_request_file(host: Path) -> None:
 def test_request(host: Path, admin_client: Client, admin_user: User) -> None:
     path = host / "request"
     inode = path.stat().st_ino
-    assert admin_client.post("/upgrade/start/", {"target_sha": SHA}).status_code == 302
+    assert not upgrade.request_upgrade("nothing to upgrade to")
+    assert not path.read_bytes()
+    offer_update()
+    # The page names the commit it offered, whatever the form says.
+    assert admin_client.post("/upgrade/start/", {"target_sha": "c" * 40}).status_code == 302
     assert path.stat().st_ino == inode
     payload = json.loads(path.read_bytes())
-    assert set(payload) == {"requested_by", "requested_at"}
+    assert set(payload) == {"requested_by", "requested_at", "target_sha"}
     assert payload["requested_by"] == admin_user.username
+    assert payload["target_sha"] == SHA
     assert admin_client.get("/upgrade/status/").json()["state"] == "requested"
     assert not upgrade.request_upgrade("other")
     payload["requested_at"] = (timezone.now() - upgrade.PICKUP_TIMEOUT).isoformat()
@@ -135,7 +157,7 @@ def test_log(host: Path, admin_client: Client) -> None:
     script = "<script>alert(1)</script>"
     path.write_text(script)
     write_status(host, preflight={"ok": False, "reason": script})
-    UpdateCheck.objects.create(pk=1, checked_at=timezone.now(), error=script)
+    UpdateCheck.objects.create(pk=1, checked_at=timezone.now(), running_sha="b" * 40, error=script)
     html = admin_client.get("/upgrade/").content
     assert script.encode() not in html
     assert html.count(b"&lt;script&gt;") == 3
@@ -161,9 +183,11 @@ def test_post_only(admin_user: User) -> None:
 
 def test_update(host: Path, admin_client: Client, settings: Settings) -> None:
     assert b'hx-post="/upgrade/check/"' in admin_client.get("/").content
-    with patch.object(updates, "_fetch", side_effect=[SHA.encode(), b'{"token":"anonymous"}', b""]) as fetch:
+    answers = [SHA.encode(), compare("ahead", 2), b'{"token":"anonymous"}', b""]
+    with patch.object(updates, "_fetch", side_effect=answers) as fetch:
         response = admin_client.post("/upgrade/check/", headers={"HX-Request": "true"})
         assert b"Update available" in response.content
+        assert fetch.call_args_list[1].args[0].endswith(f"/compare/{'b' * 40}...{SHA}?per_page=1")
         assert fetch.call_args.args[0].endswith("/manifests/sha-" + SHA)
         assert fetch.call_args.args[2] == "HEAD"
     html = admin_client.get("/upgrade/").content
@@ -181,7 +205,8 @@ def test_update(host: Path, admin_client: Client, settings: Settings) -> None:
 @pytest.mark.parametrize("code", [404, 503])
 def test_manifest(host: Path, admin_client: Client, code: int) -> None:
     error = HTTPError("https://ghcr.io", code, "unavailable", Message(), None)
-    with patch("urllib.request.urlopen", side_effect=[BytesIO(SHA.encode()), BytesIO(b'{"token":"test"}'), error]):
+    answers = [BytesIO(SHA.encode()), BytesIO(compare("ahead", 1)), BytesIO(b'{"token":"test"}'), error]
+    with patch("urllib.request.urlopen", side_effect=answers):
         updates.check_for_update()
     html = admin_client.get("/upgrade/").content
     assert (b"Image not published" if code == 404 else b"Check failed") in html
@@ -189,8 +214,39 @@ def test_manifest(host: Path, admin_client: Client, code: int) -> None:
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("answers", [[TimeoutError()], [b"bad"], [SHA.encode(), b"{}"]])
-def test_check_failed(answers: list[object]) -> None:
+@pytest.mark.parametrize(
+    "answers", [[TimeoutError()], [b"bad"], [SHA.encode(), b"[]"], [SHA.encode(), compare("ahead", 1), b"{}"]]
+)
+def test_check_failed(answers: list[object], settings: Settings) -> None:
+    settings.SWACTORY_COMMIT_ID = "b" * 40
     with patch.object(updates, "_fetch", side_effect=answers):
         updates.check_for_update()
     assert UpdateCheck.objects.get().error
+
+
+@pytest.mark.parametrize(("status", "ahead_by"), [("behind", 0), ("diverged", 3), ("identical", 0)])
+def test_main_not_ahead(host: Path, admin_client: Client, status: str, ahead_by: int) -> None:
+    with patch.object(updates, "_fetch", side_effect=[SHA.encode(), compare(status, ahead_by)]) as fetch:
+        updates.check_for_update()
+    # Not even the image is checked.
+    assert fetch.call_count == 2
+    html = admin_client.get("/upgrade/").content
+    assert b"Main isn't ahead of the running commit" in html
+    assert b"Upgrade controller" not in html
+
+
+def test_check_kept_for_running_commit(host: Path, admin_client: Client, settings: Settings) -> None:
+    """Running A, a check finds B; the host then installs a newer C, which mustn't be offered B."""
+    offer_update("b" * 40)
+    assert b"Update available" in admin_client.get("/").content
+    settings.SWACTORY_COMMIT_ID = "c" * 40
+    html = admin_client.get("/").content
+    assert b"Update available" not in html
+    # Checked afresh for C, which main (B) is behind.
+    assert b'hx-post="/upgrade/check/"' in html
+    assert not upgrade.request_upgrade("staff")
+    with patch.object(updates, "_fetch", side_effect=[SHA.encode(), compare("behind", 0)]):
+        updates.check_for_update()
+    check = UpdateCheck.objects.get()
+    assert (check.running_sha, check.ahead_by, check.image_published) == ("c" * 40, 0, False)
+    assert b"Update available" not in admin_client.get("/upgrade/").content

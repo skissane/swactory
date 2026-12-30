@@ -16,10 +16,11 @@
         <p>
             {% if check.error %}Check failed — {{ check.error }}
             {% elif not check %}Waiting for an update check
-            {% elif not check.image_published %}Image not published yet
             {% elif not running_sha %}Running commit unknown
             {% elif update_available %}Update available
-            {% else %}Up to date
+            {% elif check.ahead_by %}Image not published yet
+            {% elif check.image_published %}Up to date
+            {% else %}Main isn't ahead of the running commit
             {% endif %}
             {% if check %}<span class="muted"> · Checked {% include "core/_time.html" with time=check.checked_at %}</span>{% endif %}
         </p>
@@ -34,7 +35,6 @@
     <section class="panel"
              id="upgrade"
              data-state="{{ snapshot.state }}"
-             data-commit="{{ running_sha }}"
              data-status="{% url 'upgrade_status' %}"
              data-health="{% url 'healthz' %}"
              data-expected="{{ expected }}">
