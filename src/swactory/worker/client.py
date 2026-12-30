@@ -8,6 +8,8 @@ from collections.abc import Sequence
 from typing import Any, NamedTuple, override
 
 TIMEOUT = 30.0
+# Cloudflare's Browser Integrity Check refuses urllib's own User-Agent, Python-urllib, with "error code: 1010".
+USER_AGENT = "swactory-worker"
 
 
 class CallError(Exception):
@@ -57,7 +59,7 @@ class Controller:
 
     def __init__(self, url: str, token: str | None, service_token: ServiceToken | None = None) -> None:
         self._url = url.rstrip("/")
-        self._headers = {"Content-Type": "application/json"}
+        self._headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         if token is not None:
             self._headers["Authorization"] = f"Bearer {token}"
             self._refused = "The controller doesn't accept this worker's token."

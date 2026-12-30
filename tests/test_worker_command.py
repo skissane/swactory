@@ -103,6 +103,7 @@ def test_a_service_token_is_sent(server: Server) -> None:
     Controller(server.url, "token").heartbeat()
     with_token, without = server.headers
     assert with_token["authorization"] == "Bearer token"
+    assert with_token["user-agent"] == "swactory-worker"
     assert with_token["cf-access-client-id"] == "id.access"
     assert with_token["cf-access-client-secret"] == "secret"
     assert "cf-access-client-id" not in without
