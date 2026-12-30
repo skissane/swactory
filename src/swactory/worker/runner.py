@@ -1,6 +1,7 @@
 """Seeing a job through: running its command, and telling the controller about it."""
 
 import logging
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -8,6 +9,7 @@ from typing import Any, NamedTuple
 
 from swactory.worker import process
 from swactory.worker.client import CallError, Controller, Ending, RefusedError
+from swactory.worker.repoutils import EnvironmentCache, PreparedRepoutils, PrepareError
 from swactory.worker.store import Batch, Store, StoredJob
 
 logger = logging.getLogger(__name__)
@@ -70,6 +72,8 @@ class Settings(NamedTuple):
     repoutils: Sequence[str]
     isolate: bool
     timing: Timing = Timing()
+    allow_repoutils_versions: bool = False
+    repoutils_cache: EnvironmentCache | None = None
 
 
 class Runner:
@@ -96,20 +100,66 @@ class Runner:
         """Run a job that was just claimed."""
         settings = self._settings
         try:
-            args = process.build_command(settings.repoutils, job, isolate=settings.isolate)
-            command = process.Command(args, self.log)
-        except (process.JobError, OSError) as e:
+            # Validate command and URL before resolving or installing a custom repoutils.
+            process.build_command(settings.repoutils, job, isolate=settings.isolate)
+            prepared = self._prepare(job)
+        except (process.JobError, PrepareError) as e:
             self.log(f"swactory: {e}")
             self._store.end_job(self._job.id, Ending(NO_EXIT_CODE, ""))
         else:
-            self._store.set_process(self._job.id, command.identity)
-            try:
-                self._watch(command)
-            except BaseException:
-                # Such as a full disk. The job is reported when the worker restarts, or else becomes lost.
-                command.stop(self._timing.interrupt)
-                raise
+            with prepared:
+                if prepared.resolved:
+                    self._store.set_repoutils_resolved(self._job.id, prepared.resolved)
+                if reason := self._why_stop():
+                    self.log(f"swactory: Stopping, as {reason}.")
+                    self._store.end_job(self._job.id, Ending(NO_EXIT_CODE, ""))
+                else:
+                    try:
+                        args = process.build_command(prepared.command, job, isolate=settings.isolate)
+                        command = process.Command(args, self.log)
+                    except (process.JobError, OSError) as e:
+                        self.log(f"swactory: {e}")
+                        self._store.end_job(self._job.id, Ending(NO_EXIT_CODE, ""))
+                    else:
+                        self._store.set_process(self._job.id, command.identity)
+                        try:
+                            self._watch(command)
+                        except BaseException:
+                            # Such as a full disk. The job is reported when the worker restarts, or else becomes lost.
+                            command.stop(self._timing.interrupt)
+                            raise
         self._send_rest()
+
+    def _prepare(self, job: Mapping[str, Any]) -> PreparedRepoutils:
+        """Resolve and prepare repoutils while keeping the lease alive and watching for cancellation."""
+        settings = self._settings
+        source = str(job.get("repoutils_source", "bundled"))
+        ref = str(job.get("repoutils_ref", ""))
+        cache = settings.repoutils_cache
+        if cache is None:
+            # With no cache directory, there's nowhere to install another version, nor to fall back on.
+            if source != "bundled":
+                raise process.JobError("This worker only runs its bundled repoutils.")
+            return PreparedRepoutils(list(settings.repoutils), "")
+        if source == "bundled":
+            return cache.prepare(source, ref, self.log, lambda: self._why_stop() is not None)
+        result: list[PreparedRepoutils] = []
+        error: list[BaseException] = []
+
+        def worker() -> None:
+            try:
+                result.append(cache.prepare(source, ref, self.log, lambda: self._why_stop() is not None))
+            except BaseException as e:
+                error.append(e)
+
+        thread = threading.Thread(target=worker, name=f"job {self._job.id} prepare", daemon=True)
+        thread.start()
+        while thread.is_alive():
+            self._send()
+            thread.join(self._timing.step)
+        if error:
+            raise error[0]
+        return result[0]
 
     def resume(self) -> None:
         """Finish a job that the worker had when it last stopped."""
@@ -174,11 +224,13 @@ class Runner:
         if self._refused or not self._backoff.is_due():
             return False
         batch = self._store.batch(self._job.id)
-        is_idle = batch == Batch([], None)
+        is_idle = batch == Batch([], None, None)
         if is_idle and time.monotonic() < self._last_sent + self._timing.keepalive:
             return False
         try:
-            self._cancelled |= self._controller.update(self._job.id, self._job.lease, batch.lines, batch.ending)
+            self._cancelled |= self._controller.update(
+                self._job.id, self._job.lease, batch.lines, batch.ending, batch.repoutils_resolved
+            )
         except RefusedError as e:
             logger.error("Job %s: the controller refused an update: %s", self._job.id, e)
             self._refused = True

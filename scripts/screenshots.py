@@ -105,14 +105,22 @@ def add_jobs() -> tuple[int, int]:
         url = f"https://github.com/owner/{target}"
         return jobs.submit(command=command, url=url, harness=harness, requested_by=user, **options)
 
-    def run(worker: Worker, log: str, minutes: int, ending: jobs.Ending | None = None) -> Job:
+    def run(
+        worker: Worker,
+        log: str,
+        minutes: int,
+        ending: jobs.Ending | None = None,
+        *,
+        repoutils_resolved: str = "0.7.0",
+        allow_repoutils_versions: bool = False,
+    ) -> Job:
         """Run the job that was just submitted."""
         lease = f"lease {Job.objects.count()}"
-        job = jobs.claim(worker, lease)
+        job = jobs.claim(worker, lease, allow_repoutils_versions=allow_repoutils_versions)
         assert job is not None
         start = now - timedelta(minutes=minutes)
         lines = [jobs.Line(i, start + timedelta(seconds=7 * i), text) for i, text in enumerate(log.splitlines())]
-        jobs.update(job.pk, worker, lease, lines, ending)
+        jobs.update(job.pk, worker, lease, lines, ending, repoutils_resolved=repoutils_resolved)
         times = {"created_at": start, "started_at": start}
         if ending is not None:
             times["finished_at"] = start + timedelta(minutes=9, seconds=41)
@@ -124,8 +132,21 @@ def add_jobs() -> tuple[int, int]:
     finished = run(linux, LOG, 58, jobs.Ending(0, result))
     submit("review-pr", "tools/pull/12", "agy")
     run(mac, LOG, 31, jobs.Ending(1, ""))
-    submit("implement-issue", "website/issues/41", plan=True, review=True)
-    running = run(mac, LOG, 4)
+    submit(
+        "implement-issue",
+        "website/issues/41",
+        plan=True,
+        review=True,
+        repoutils_source="git",
+        repoutils_ref="main",
+    )
+    running = run(
+        mac,
+        LOG,
+        4,
+        repoutils_resolved="a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+        allow_repoutils_versions=True,
+    )
     submit("plan-issue", "tools/issues/13")
     jobs.cancel(run(linux, LOG, 2).pk)
     submit("review-pr", "website/pull/42", "codex")

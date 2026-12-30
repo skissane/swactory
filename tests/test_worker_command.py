@@ -1,4 +1,5 @@
 import http.server
+import shutil
 import signal
 import sys
 import threading
@@ -226,3 +227,31 @@ def test_the_bundled_repoutils_by_default(monkeypatch: pytest.MonkeyPatch, tmp_p
     repoutils.unlink()
     with pytest.raises(SystemExit):
         main._parse_args(["--controller", "https://example.com", "--isolate"])
+
+
+def test_allow_repoutils_versions_option(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cache_dir = tmp_path / "repoutils-cache"
+    args = main._parse_args(
+        [
+            "--controller",
+            "https://example.com",
+            "--isolate",
+            "--repoutils",
+            "true",
+            "--allow-repoutils-versions",
+            "--repoutils-cache-dir",
+            str(cache_dir),
+        ]
+    )
+    assert args.allow_repoutils_versions is True
+    assert args.repoutils_cache_dir == cache_dir
+
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "uv" else real_which(name))
+    with pytest.raises(SystemExit):
+        main._parse_args(
+            ["--controller", "https://example.com", "--isolate", "--repoutils", "true", "--allow-repoutils-versions"]
+        )
+    assert "needs uv on PATH" in capsys.readouterr().err

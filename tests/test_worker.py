@@ -19,6 +19,7 @@ from swactory.core.models import Job, LogLine, Worker
 from swactory.worker import process
 from swactory.worker.client import CallError, Controller, Ending, Line
 from swactory.worker.main import work
+from swactory.worker.repoutils import EnvironmentCache, PreparedRepoutils, PrepareError
 from swactory.worker.runner import Runner, Settings, Stop, Timing
 from swactory.worker.store import Store, StoredJob
 
@@ -73,8 +74,22 @@ def start(controller: Controller, store: Store) -> Iterator[Start]:
     """Starts a worker in a thread, and stops it at the end of the test."""
     running: list[tuple[Stop, threading.Thread]] = []
 
-    def call(repoutils: Sequence[str] = FAKE, timing: Timing = FAST, isolate: bool = True, slots: int = 1) -> Stop:
-        settings = Settings(repoutils, isolate, timing)
+    def call(
+        repoutils: Sequence[str] = FAKE,
+        timing: Timing = FAST,
+        isolate: bool = True,
+        slots: int = 1,
+        *,
+        allow_repoutils_versions: bool = False,
+        repoutils_cache: EnvironmentCache | None = None,
+    ) -> Stop:
+        settings = Settings(
+            repoutils,
+            isolate,
+            timing,
+            allow_repoutils_versions=allow_repoutils_versions,
+            repoutils_cache=repoutils_cache,
+        )
         stop = Stop()
         thread = threading.Thread(target=work, args=(controller, store, settings, stop, slots))
         thread.start()
@@ -410,3 +425,143 @@ def test_a_failed_write_changes_nothing(store: Store) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         store.add_job(1, lease)
     assert store.next_lease() == lease
+
+
+def test_store_migrates_existing_database(tmp_path: Path) -> None:
+    state_dir = tmp_path / "legacy"
+    state_dir.mkdir()
+    db = sqlite3.connect(state_dir / "worker.sqlite3")
+    db.executescript(
+        """
+        CREATE TABLE claim (lease TEXT NOT NULL);
+        CREATE TABLE job (
+            id INTEGER PRIMARY KEY,
+            lease TEXT NOT NULL,
+            next_sequence INTEGER NOT NULL DEFAULT 0,
+            pid INTEGER,
+            pid_started TEXT,
+            exit_code INTEGER,
+            result TEXT
+        );
+        CREATE TABLE line (
+            job_id INTEGER NOT NULL REFERENCES job (id) ON DELETE CASCADE,
+            sequence INTEGER NOT NULL,
+            time TEXT NOT NULL,
+            text TEXT NOT NULL,
+            PRIMARY KEY (job_id, sequence)
+        );
+        INSERT INTO job (id, lease) VALUES (42, 'old-lease');
+        """
+    )
+    db.close()
+    store = Store(state_dir)
+    try:
+        assert store.jobs() == [StoredJob(42, "old-lease", None, ended=False)]
+        store.set_repoutils_resolved(42, "0.7.0")
+        batch = store.batch(42)
+        assert batch.repoutils_resolved == "0.7.0"
+        store.confirm(42, batch)
+        assert store.batch(42).repoutils_resolved is None
+    finally:
+        store.close()
+
+
+def test_bundled_only_worker_refuses_non_bundled_job(controller: Controller, store: Store) -> None:
+    job = submit()
+    lease = store.next_lease()
+    claimed = controller.claim(lease)
+    assert claimed is not None
+    store.add_job(job.pk, lease)
+    settings = Settings(FAKE, isolate=True, timing=FAST, allow_repoutils_versions=False)
+    changed = {**claimed, "repoutils_source": "latest", "repoutils_ref": ""}
+    Runner(controller, store, settings, Stop(), StoredJob(job.pk, lease, None, ended=False)).run(changed)
+    assert status(job) == "failed"
+    assert log(job) == ["swactory: This worker only runs its bundled repoutils."]
+
+
+def _custom_job(model: str = "") -> Job:
+    user, _ = User.objects.get_or_create(username="staff", defaults={"is_staff": True})
+    return jobs.submit(
+        command="plan-issue",
+        url=ISSUE,
+        harness="agy",
+        requested_by=user,
+        model=model,
+        repoutils_source="version",
+        repoutils_ref="0.9.0",
+    )
+
+
+def test_repoutils_resolved_is_reported_and_retried_on_outage(
+    start: Start, controller: Switchable, store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
+
+    def prepare(*_args: object) -> PreparedRepoutils:
+        # The controller goes down once it has given out the job, before the worker can say what it resolved.
+        controller.down = True
+        return PreparedRepoutils(list(FAKE), "0.9.0")
+
+    monkeypatch.setattr(cache, "prepare", prepare)
+    job = _custom_job("wait")
+
+    def resolved() -> str:
+        job.refresh_from_db()
+        return job.repoutils_resolved
+
+    start(allow_repoutils_versions=True, repoutils_cache=cache)
+    wait_for(lambda: store.jobs() and store.batch(job.pk).repoutils_resolved == "0.9.0")
+    time.sleep(0.2)
+    assert resolved() == ""
+    assert store.batch(job.pk).repoutils_resolved == "0.9.0"
+    controller.down = False
+    wait_for(lambda: resolved() == "0.9.0")
+    wait_for(lambda: store.batch(job.pk).repoutils_resolved is None)
+    jobs.cancel(job.pk)
+    wait_for(lambda: status(job) == "cancelled")
+    assert job.repoutils_resolved == "0.9.0"
+
+
+def test_the_bundled_version_is_reported(start: Start, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", FAKE)
+    monkeypatch.setattr(cache, "_detect_bundled_version", lambda: "0.7.3")
+    job = submit()
+    start(repoutils_cache=cache)
+    wait_for(lambda: status(job) == "succeeded")
+    assert job.repoutils_resolved == "0.7.3"
+
+
+def test_a_failure_to_prepare_fails_the_job(start: Start, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
+
+    def prepare(*_args: object) -> PreparedRepoutils:
+        raise PrepareError("uv exited with status 2.")
+
+    monkeypatch.setattr(cache, "prepare", prepare)
+    job = _custom_job()
+    start(allow_repoutils_versions=True, repoutils_cache=cache)
+    wait_for(lambda: status(job) == "failed")
+    assert log(job) == ["swactory: uv exited with status 2."]
+    assert job.repoutils_resolved == ""
+
+
+def test_cancelling_while_preparing(start: Start, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
+    released: list[bool] = []
+
+    def prepare(_source: str, _ref: str, on_line: Callable[[str], None], should_stop: Callable[[], bool]) -> Any:
+        on_line("Preparing")
+        # The worker keeps talking to the controller meanwhile, which is how it learns of the cancel.
+        while not should_stop():
+            time.sleep(0.01)
+        return PreparedRepoutils(list(FAKE), "0.9.0", release=lambda: released.append(True))
+
+    monkeypatch.setattr(cache, "prepare", prepare)
+    job = _custom_job()
+    start(allow_repoutils_versions=True, repoutils_cache=cache)
+    wait_for(lambda: log(job) == ["Preparing"])
+    jobs.cancel(job.pk)
+    wait_for(lambda: status(job) == "cancelled")
+    wait_for(lambda: len(log(job)) == 2)
+    assert log(job)[1] == "swactory: Stopping, as someone cancelled the job."
+    assert released == [True]

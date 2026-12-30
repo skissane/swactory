@@ -47,7 +47,8 @@ def index(request: HttpRequest) -> HttpResponse:
 
 def new_job(request: HttpRequest) -> HttpResponse:
     """The form that submits a job."""
-    form = JobForm(request.POST or None, label_suffix="")
+    allow_repoutils_versions = isinstance(request.user, User) and request.user.is_staff
+    form = JobForm(request.POST or None, allow_repoutils_versions=allow_repoutils_versions, label_suffix="")
     if request.method == "POST":
         # LoginRequiredMiddleware lets nobody else through.
         assert isinstance(request.user, User)

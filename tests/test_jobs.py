@@ -10,6 +10,7 @@ from django.db import IntegrityError, connection, transaction
 from django.test import Client
 from django.utils import timezone
 
+from swactory import protocol
 from swactory.core import jobs
 from swactory.core.models import Job, LogLine, Portfolio, Worker
 from swactory.protocol import LEASE_DURATION
@@ -96,6 +97,17 @@ def test_submit(user: User) -> None:
         ({"url": "https://github.com/owner/../issues/7"}, "url"),
         ({"url": "https://github.com/-owner/repo/issues/7"}, "url"),
         ({"url": f"{ISSUE} --force"}, "url"),
+        ({"repoutils_source": "other"}, "repoutils_source"),
+        ({"repoutils_source": "bundled", "repoutils_ref": "0.7.0"}, "repoutils_ref"),
+        ({"repoutils_source": "latest", "repoutils_ref": "0.7.0"}, "repoutils_ref"),
+        ({"repoutils_source": "version", "repoutils_ref": ""}, "repoutils_ref"),
+        ({"repoutils_source": "version", "repoutils_ref": "--index-url=http://bad"}, "repoutils_ref"),
+        ({"repoutils_source": "version", "repoutils_ref": "0.7.0+local"}, "repoutils_ref"),
+        ({"repoutils_source": "git", "repoutils_ref": ""}, "repoutils_ref"),
+        ({"repoutils_source": "git", "repoutils_ref": "-main"}, "repoutils_ref"),
+        ({"repoutils_source": "git", "repoutils_ref": "a..b"}, "repoutils_ref"),
+        ({"repoutils_source": "git", "repoutils_ref": "foo.lock"}, "repoutils_ref"),
+        ({"repoutils_source": "git", "repoutils_ref": "https://github.com/other/repo"}, "repoutils_ref"),
     ],
 )
 @pytest.mark.django_db
@@ -294,3 +306,105 @@ def test_the_admin_shows_a_job_but_cannot_change_it(admin_client: Client, worker
 def test_the_database_is_in_wal_mode() -> None:
     with connection.cursor() as cursor:
         assert cursor.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+
+
+@pytest.mark.parametrize(
+    ("version", "valid"),
+    [
+        ("0.7.0", True),
+        ("0.8.0rc1", True),
+        ("0.7.0.post1", True),
+        ("0.8.0.dev0", True),
+        ("1!2.0.0a1", True),
+        ("", False),
+        ("-0.7.0", False),
+        ("0.7.0+local", False),
+        ("0.7.0[extra]", False),
+        ("https://example.com/pkg.whl", False),
+        ("0." + "1" * 100, False),
+    ],
+)
+def test_is_valid_version(version: str, valid: bool) -> None:
+    assert protocol.is_valid_version(version) is valid
+
+
+@pytest.mark.parametrize(
+    ("ref", "valid"),
+    [
+        ("main", True),
+        ("v0.7.0", True),
+        ("feature/my-branch_1", True),
+        ("a" * 40, True),
+        ("", False),
+        ("-flag", False),
+        (".hidden", False),
+        ("/leading", False),
+        ("trailing/", False),
+        ("trailing.", False),
+        ("branch.lock", False),
+        ("dir.lock/name", False),
+        ("a..b", False),
+        ("a//b", False),
+        ("a/.b", False),
+        ("main@{0}", False),
+        ("two words", False),
+        ("a" * 101, False),
+    ],
+)
+def test_is_valid_git_ref(ref: str, valid: bool) -> None:
+    assert protocol.is_valid_git_ref(ref) is valid
+
+
+def test_is_full_sha() -> None:
+    assert protocol.is_full_sha("0123456789abcdef" * 2 + "01234567")
+    assert not protocol.is_full_sha("0123456789abcdef")
+    assert not protocol.is_full_sha("A" * 40)
+    assert not protocol.is_full_sha("g" * 40)
+
+
+def test_non_bundled_repoutils_requires_staff(user: User) -> None:
+    with pytest.raises(ValidationError, match="Only staff") as error:
+        submit(requested_by=user, repoutils_source="latest")
+    assert list(error.value.message_dict) == ["repoutils_source"]
+    user.is_staff = True
+    user.save()
+    latest = submit(requested_by=user, repoutils_source="latest")
+    version = submit(requested_by=user, repoutils_source="version", repoutils_ref=" 0.7.0 ")
+    git = submit(requested_by=user, repoutils_source="git", repoutils_ref=" main ")
+    assert (latest.repoutils_source, latest.repoutils_ref) == ("latest", "")
+    assert (version.repoutils_source, version.repoutils_ref) == ("version", "0.7.0")
+    assert (git.repoutils_source, git.repoutils_ref) == ("git", "main")
+
+
+def test_claim_skips_non_bundled_unless_allowed(worker: Worker) -> None:
+    custom = submit(repoutils_source="version", repoutils_ref="0.7.0")
+    bundled = submit()
+    assert jobs.claim(worker, "first") == bundled
+    assert jobs.claim(worker, "second") is None
+    assert jobs.claim(worker, "third", allow_repoutils_versions=True) == custom
+
+
+def test_update_records_repoutils_resolved_idempotently(worker: Worker) -> None:
+    sha = "a1b2c3d4e5f6" + "0" * 28
+    job = submit(repoutils_source="git", repoutils_ref="main")
+    claimed = jobs.claim(worker, LEASE, allow_repoutils_versions=True)
+    assert claimed == job
+    jobs.update(job.pk, worker, LEASE, [], repoutils_resolved=sha)
+    jobs.update(job.pk, worker, LEASE, [], repoutils_resolved="f" * 40)
+    job.refresh_from_db()
+    assert job.repoutils_resolved == sha
+    assert job.repoutils_short_resolved == "a1b2c3d4e5f6"
+    assert job.repoutils_commit_url == f"https://github.com/sjktools/repoutils/commit/{sha}"
+
+
+def test_a_pypi_version_has_no_commit_url(worker: Worker) -> None:
+    job = submit(repoutils_source="version", repoutils_ref="0.7.0")
+    jobs.claim(worker, LEASE, allow_repoutils_versions=True)
+    jobs.update(job.pk, worker, LEASE, [], repoutils_resolved="0.7.0")
+    job.refresh_from_db()
+    assert job.repoutils_commit_url is None
+    assert job.repoutils_short_resolved == "0.7.0"
+
+
+def test_an_unknown_repoutils_source_is_invalid() -> None:
+    assert protocol.validate_repoutils("nightly", "") == "Choose bundled, latest, version or git."

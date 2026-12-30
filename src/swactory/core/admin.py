@@ -121,7 +121,7 @@ class JobAdmin(admin.ModelAdmin[Job]):
     """Read-only, as only `swactory.core.jobs` may make or change a job."""
 
     list_display = ("id", "command", "url", "status", "worker", "created_at")
-    list_filter = ("status", "command", "worker")
+    list_filter = ("status", "command", "repoutils_source", "worker")
     list_select_related = ("worker",)
     # The lease is a secret.
     exclude = ("lease",)

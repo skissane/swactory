@@ -72,8 +72,12 @@ def submit(
     effort: str = "",
     plan: bool = False,
     review: bool = False,
+    repoutils_source: str = Job.RepoutilsSource.BUNDLED,
+    repoutils_ref: str = "",
 ) -> Job:
     """Queue a job, or raise ValidationError, which names the fields at fault."""
+    if repoutils_source != Job.RepoutilsSource.BUNDLED and requested_by is not None and not requested_by.is_staff:
+        raise ValidationError({"repoutils_source": "Only staff may choose another repoutils version."})
     target = _parse_target(command, url)
     job = Job(
         command=command,
@@ -84,6 +88,8 @@ def submit(
         effort=effort,
         plan=plan,
         review=review,
+        repoutils_source=repoutils_source,
+        repoutils_ref=repoutils_ref.strip(),
         requested_by=requested_by,
     )
     job.full_clean()
@@ -104,10 +110,11 @@ def _change(job: Job, status: Job.Status, **fields: Any) -> Job:
     return job
 
 
-def claim(worker: Worker, lease: str) -> Job | None:
+def claim(worker: Worker, lease: str, *, allow_repoutils_versions: bool = False) -> Job | None:
     """Give worker the oldest queued job, if there is one and the worker is enabled.
 
-    It passes over a job whose repository has left every portfolio since someone submitted it.
+    It passes over a job whose repository has left every portfolio since someone submitted it,
+    and any job with a non-bundled repoutils version unless allow_repoutils_versions is True.
 
     The worker makes up lease, a new secret for each claim. If it never gets
     the answer, it claims again with the same lease, and gets the same job.
@@ -120,7 +127,10 @@ def claim(worker: Worker, lease: str) -> Job | None:
         if not Worker.objects.filter(pk=worker.pk, enabled=True).exists():
             return None
         allowed = PortfolioRepository.objects.values("name")
-        job = Job.objects.filter(status=_Status.QUEUED, repository__in=allowed).order_by("pk").first()
+        queued = Job.objects.filter(status=_Status.QUEUED, repository__in=allowed)
+        if not allow_repoutils_versions:
+            queued = queued.filter(repoutils_source=Job.RepoutilsSource.BUNDLED)
+        job = queued.order_by("pk").first()
         if job is None:
             return None
         now = timezone.now()
@@ -151,7 +161,14 @@ def cancel(job_id: int) -> Job:
         return _change(job, _Status.CANCELLING, cancel_requested_at=now)
 
 
-def update(job_id: int, worker: Worker, lease: str, lines: Iterable[Line], ending: Ending | None = None) -> Job:
+def update(
+    job_id: int,
+    worker: Worker,
+    lease: str,
+    lines: Iterable[Line],
+    ending: Ending | None = None,
+    repoutils_resolved: str | None = None,
+) -> Job:
     """Store what worker says about a job, renew its lease, and finish it if its command ended.
 
     Sending the same thing again changes nothing, so a worker can repeat an
@@ -169,10 +186,15 @@ def update(job_id: int, worker: Worker, lease: str, lines: Iterable[Line], endin
             return job
         LogLine.objects.bulk_create((LogLine(job=job, **line._asdict()) for line in lines), ignore_conflicts=True)
         now = timezone.now()
+        extra: dict[str, Any] = {}
+        if repoutils_resolved and not job.repoutils_resolved:
+            extra["repoutils_resolved"] = repoutils_resolved
         if ending is not None:
-            return _change(job, _final_status(job, ending.exit_code), **ending._asdict(), finished_at=now)
+            return _change(job, _final_status(job, ending.exit_code), **ending._asdict(), **extra, finished_at=now)
         job.lease_expires_at = now + LEASE_DURATION
-        job.save(update_fields=["lease_expires_at"])
+        for name, value in extra.items():
+            setattr(job, name, value)
+        job.save(update_fields=["lease_expires_at", *extra])
         return job
 
 
