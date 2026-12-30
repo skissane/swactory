@@ -14,6 +14,7 @@ from swactory.core import github, jobs
 from swactory.core.models import Job, Portfolio, PortfolioRepository
 
 _OPTIONS = ("plan", "review")
+_REPOUTILS = ("repoutils_source", "repoutils_ref")
 _REPOSITORY = re.compile(
     r"(?:https://(?:www\.)?github\.com/)?([a-z0-9][a-z0-9-]*/(?!\.{1,2}(?:/|\Z))[a-z0-9._-]+?)(?:\.git)?/?",
     re.IGNORECASE | re.ASCII,
@@ -33,16 +34,26 @@ class JobForm(forms.ModelForm[Job]):
 
     class Meta:
         model = Job
-        fields = ["command", "url", "harness", "model", "effort", *_OPTIONS]
+        fields = ["command", "url", "harness", "model", "effort", *_OPTIONS, *_REPOUTILS]
         labels = {"url": "GitHub URL", "harness": "Agent", "plan": "Plan first", "review": "Review afterwards"}
         widgets = {"url": forms.URLInput(attrs={"placeholder": "https://github.com/owner/repo/issues/7"})}
 
+    def __init__(self, *args: Any, allow_repoutils_versions: bool = False, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        if not allow_repoutils_versions:
+            for name in _REPOUTILS:
+                del self.fields[name]
+
     def main_fields(self) -> list[BoundField]:
-        return [field for field in self if field.name not in _OPTIONS]
+        return [field for field in self if field.name not in (*_OPTIONS, *_REPOUTILS)]
 
     def options(self) -> list[BoundField]:
         """The checkboxes that only implement-issue takes."""
         return [self[name] for name in _OPTIONS]
+
+    def repoutils_fields(self) -> list[BoundField]:
+        """The repoutils version fields, shown only to staff."""
+        return [self[name] for name in _REPOUTILS if name in self.fields]
 
     def submit(self, user: User) -> Job | None:
         """Queue the job, or return None if the form has errors, which it then shows."""

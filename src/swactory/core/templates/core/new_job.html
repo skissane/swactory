@@ -28,6 +28,15 @@
                 </div>
             {% endfor %}
         </fieldset>
+        {% if form.repoutils_fields %}
+            <fieldset>
+                <legend>Repoutils version</legend>
+                {% for field in form.repoutils_fields %}<div>{{ field.as_field_group }}</div>{% endfor %}
+                <p class="helptext">
+                    Non-bundled versions aren't tested against this worker's options, and only run on workers that allow them.
+                </p>
+            </fieldset>
+        {% endif %}
         <button type="submit" class="primary">Submit job</button>
     </form>
 {% endblock content %}

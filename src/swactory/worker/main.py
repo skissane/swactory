@@ -15,6 +15,7 @@ from pathlib import Path
 
 from swactory.worker.client import CallError, Controller, RefusedError, ServiceToken, TokenError
 from swactory.worker.process import CF_ACCESS_CLIENT_ID_VARIABLE, CF_ACCESS_CLIENT_SECRET_VARIABLE, TOKEN_VARIABLE
+from swactory.worker.repoutils import EnvironmentCache
 from swactory.worker.runner import Backoff, Runner, Settings, Stop
 from swactory.worker.store import InUseError, Store, StoredJob
 
@@ -63,7 +64,7 @@ def _claim(
     """Claim a job and start it, if there is one."""
     lease = store.next_lease()
     try:
-        job = controller.claim(lease)
+        job = controller.claim(lease, allow_repoutils_versions=settings.allow_repoutils_versions)
     except RefusedError as e:
         logger.error("The controller refused a claim: %s", e)
         store.drop_lease()
@@ -93,6 +94,11 @@ def _slots(value: str) -> int:
 def _default_directory() -> Path:
     base = os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state"
     return Path(base) / "swactory-worker"
+
+
+def _default_cache_directory() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache"
+    return Path(base) / "swactory-worker" / "repoutils"
 
 
 def _bundled_repoutils() -> str:
@@ -129,6 +135,17 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="how to run repoutils (default: the one installed with the worker, %(default)s)",
     )
     parser.add_argument(
+        "--allow-repoutils-versions",
+        action="store_true",
+        help="allow jobs to choose another repoutils version from PyPI or sjktools/repoutils",
+    )
+    parser.add_argument(
+        "--repoutils-cache-dir",
+        type=Path,
+        default=_default_cache_directory(),
+        help="where to cache environments for other repoutils versions (default: %(default)s)",
+    )
+    parser.add_argument(
         "--allow-http",
         action="store_true",
         help="allow a controller on another machine without HTTPS, which shows the token to the network between them",
@@ -142,6 +159,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     args.repoutils = shlex.split(args.repoutils)
     if not args.repoutils or shutil.which(args.repoutils[0]) is None:
         parser.error("can't find repoutils: install the worker with its repoutils group, or pass --repoutils")
+    if args.allow_repoutils_versions and shutil.which("uv") is None:
+        parser.error("--allow-repoutils-versions needs uv on PATH")
     return args
 
 
@@ -198,7 +217,13 @@ def main(argv: list[str]) -> int:
     except (InUseError, OSError) as e:
         logger.error("%s", e)
         return 1
-    settings = Settings(args.repoutils, args.isolate)
+    cache = EnvironmentCache(args.repoutils_cache_dir, args.repoutils, allow_custom=args.allow_repoutils_versions)
+    settings = Settings(
+        args.repoutils,
+        args.isolate,
+        allow_repoutils_versions=args.allow_repoutils_versions,
+        repoutils_cache=cache,
+    )
     try:
         work(controller, store, settings, stop, args.jobs)
     finally:

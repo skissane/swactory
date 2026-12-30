@@ -106,9 +106,29 @@ def test_claim(post: Post) -> None:
         "effort": "high",
         "plan": True,
         "review": False,
+        "repoutils_source": "bundled",
+        "repoutils_ref": "",
     }
     for _ in range(2):
         assert json.loads(post("claim", body).content) == {"job": expected}
+
+
+def test_claim_respects_allow_repoutils_versions(post: Post) -> None:
+    custom = submit(repoutils_source="git", repoutils_ref="main")
+    bundled = submit()
+    assert json.loads(post("claim", {"lease": LEASE}).content)["job"]["id"] == bundled.pk
+    assert json.loads(post("claim", {"lease": LEASE.upper()}).content) == {"job": None}
+    claimed = json.loads(post("claim", {"lease": LEASE.upper(), "allow_repoutils_versions": True}).content)["job"]
+    assert (claimed["id"], claimed["repoutils_source"], claimed["repoutils_ref"]) == (custom.pk, "git", "main")
+
+
+def test_update_records_repoutils_resolved(post: Post, job: Job) -> None:
+    path = f"jobs/{job.pk}/update"
+    assert post(path, {"lease": LEASE, "repoutils_resolved": "0.7.0"}).status_code == 200
+    assert post(path, {"lease": LEASE, "repoutils_resolved": "0.8.0"}).status_code == 200
+    job.refresh_from_db()
+    assert job.repoutils_resolved == "0.7.0"
+    assert post(path, {"lease": LEASE, "repoutils_resolved": "x" * 101}).status_code == 422
 
 
 def test_running_a_job(post: Post, job: Job) -> None:

@@ -38,4 +38,16 @@
 
   showLocalTimes(document);
   follow();
+
+  const source = document.getElementById("id_repoutils_source");
+  const ref = document.getElementById("id_repoutils_ref");
+  if (source && ref && ref.parentElement) {
+    const row = ref.parentElement;
+    function toggleRef() {
+      const needsRef = source.value === "version" || source.value === "git";
+      row.hidden = !needsRef && !ref.value && !row.querySelector(".errorlist");
+    }
+    source.addEventListener("change", toggleRef);
+    toggleRef();
+  }
 })();

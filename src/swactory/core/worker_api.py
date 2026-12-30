@@ -94,6 +94,9 @@ class WorkerOut(Schema):
 
 class ClaimIn(Schema):
     lease: Lease
+    allow_repoutils_versions: bool = Field(
+        default=False, description="Whether this worker runs non-bundled repoutils versions."
+    )
 
 
 class JobOut(Schema):
@@ -107,6 +110,8 @@ class JobOut(Schema):
     effort: str = Field(description="Blank for the agent's default.")
     plan: bool
     review: bool
+    repoutils_source: str
+    repoutils_ref: str
 
 
 class ClaimOut(Schema):
@@ -128,6 +133,11 @@ class UpdateIn(Schema):
     lease: Lease
     lines: list[LineIn] = Field(default=[], max_length=protocol.MAX_LINES)
     ending: EndingIn | None = Field(default=None, description="Given once the command has ended.")
+    repoutils_resolved: str | None = Field(
+        default=None,
+        max_length=protocol.MAX_REPOUTILS_RESOLVED_LENGTH,
+        description="The repoutils version or commit SHA that ran.",
+    )
 
 
 class UpdateOut(Schema):
@@ -148,7 +158,7 @@ def claim(request: WorkerRequest, body: ClaimIn) -> dict[str, Job | None]:
     Claiming again with the same lease gives the same job.
     """
     try:
-        return {"job": jobs.claim(request.auth, body.lease)}
+        return {"job": jobs.claim(request.auth, body.lease, allow_repoutils_versions=body.allow_repoutils_versions)}
     except jobs.LeaseError as e:
         raise HttpError(409, str(e)) from e
 
@@ -163,7 +173,7 @@ def update(request: WorkerRequest, job_id: int, body: UpdateIn) -> dict[str, str
     lines = [jobs.Line(line.sequence, line.time, line.text) for line in body.lines]
     ending = jobs.Ending(body.ending.exit_code, body.ending.result) if body.ending is not None else None
     try:
-        job = jobs.update(job_id, request.auth, body.lease, lines, ending)
+        job = jobs.update(job_id, request.auth, body.lease, lines, ending, repoutils_resolved=body.repoutils_resolved)
     except jobs.LeaseError as e:
         raise HttpError(409, str(e)) from e
     return {"status": job.status, "cancel": job.status == Job.Status.CANCELLING}

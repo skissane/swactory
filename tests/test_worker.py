@@ -19,6 +19,7 @@ from swactory.core.models import Job, LogLine, Worker
 from swactory.worker import process
 from swactory.worker.client import CallError, Controller, Ending, Line
 from swactory.worker.main import work
+from swactory.worker.repoutils import EnvironmentCache, PreparedRepoutils
 from swactory.worker.runner import Runner, Settings, Stop, Timing
 from swactory.worker.store import Store, StoredJob
 
@@ -73,8 +74,22 @@ def start(controller: Controller, store: Store) -> Iterator[Start]:
     """Starts a worker in a thread, and stops it at the end of the test."""
     running: list[tuple[Stop, threading.Thread]] = []
 
-    def call(repoutils: Sequence[str] = FAKE, timing: Timing = FAST, isolate: bool = True, slots: int = 1) -> Stop:
-        settings = Settings(repoutils, isolate, timing)
+    def call(
+        repoutils: Sequence[str] = FAKE,
+        timing: Timing = FAST,
+        isolate: bool = True,
+        slots: int = 1,
+        *,
+        allow_repoutils_versions: bool = False,
+        repoutils_cache: EnvironmentCache | None = None,
+    ) -> Stop:
+        settings = Settings(
+            repoutils,
+            isolate,
+            timing,
+            allow_repoutils_versions=allow_repoutils_versions,
+            repoutils_cache=repoutils_cache,
+        )
         stop = Stop()
         thread = threading.Thread(target=work, args=(controller, store, settings, stop, slots))
         thread.start()
@@ -410,3 +425,86 @@ def test_a_failed_write_changes_nothing(store: Store) -> None:
     with pytest.raises(sqlite3.IntegrityError):
         store.add_job(1, lease)
     assert store.next_lease() == lease
+
+
+def test_store_migrates_existing_database(tmp_path: Path) -> None:
+    state_dir = tmp_path / "legacy"
+    state_dir.mkdir()
+    db = sqlite3.connect(state_dir / "worker.sqlite3")
+    db.executescript(
+        """
+        CREATE TABLE claim (lease TEXT NOT NULL);
+        CREATE TABLE job (
+            id INTEGER PRIMARY KEY,
+            lease TEXT NOT NULL,
+            next_sequence INTEGER NOT NULL DEFAULT 0,
+            pid INTEGER,
+            pid_started TEXT,
+            exit_code INTEGER,
+            result TEXT
+        );
+        CREATE TABLE line (
+            job_id INTEGER NOT NULL REFERENCES job (id) ON DELETE CASCADE,
+            sequence INTEGER NOT NULL,
+            time TEXT NOT NULL,
+            text TEXT NOT NULL,
+            PRIMARY KEY (job_id, sequence)
+        );
+        INSERT INTO job (id, lease) VALUES (42, 'old-lease');
+        """
+    )
+    db.close()
+    store = Store(state_dir)
+    try:
+        assert store.jobs() == [StoredJob(42, "old-lease", None, ended=False)]
+        store.set_repoutils_resolved(42, "0.7.0")
+        batch = store.batch(42)
+        assert batch.repoutils_resolved == "0.7.0"
+        store.confirm(42, batch)
+        assert store.batch(42).repoutils_resolved is None
+    finally:
+        store.close()
+
+
+def test_bundled_only_worker_refuses_non_bundled_job(controller: Controller, store: Store) -> None:
+    job = submit()
+    lease = store.next_lease()
+    claimed = controller.claim(lease)
+    assert claimed is not None
+    store.add_job(job.pk, lease)
+    settings = Settings(FAKE, isolate=True, timing=FAST, allow_repoutils_versions=False)
+    changed = {**claimed, "repoutils_source": "latest", "repoutils_ref": ""}
+    Runner(controller, store, settings, Stop(), StoredJob(job.pk, lease, None, ended=False)).run(changed)
+    assert status(job) == "failed"
+    assert log(job) == ["swactory: This worker only runs its bundled repoutils."]
+
+
+def test_repoutils_resolved_is_reported_and_retried_on_outage(
+    start: Start, controller: Switchable, store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
+    monkeypatch.setattr(cache, "prepare", lambda *_args: PreparedRepoutils(list(FAKE), "0.9.0"))
+    user, _ = User.objects.get_or_create(username="staff", defaults={"is_staff": True})
+    job = jobs.submit(
+        command="plan-issue",
+        url=ISSUE,
+        harness="agy",
+        requested_by=user,
+        model="wait",
+        repoutils_source="version",
+        repoutils_ref="0.9.0",
+    )
+
+    def resolved() -> str:
+        job.refresh_from_db()
+        return job.repoutils_resolved
+
+    start(allow_repoutils_versions=True, repoutils_cache=cache)
+    wait_for(lambda: status(job) == "running")
+    wait_for(lambda: resolved() == "0.9.0")
+    controller.down = True
+    jobs.cancel(job.pk)
+    time.sleep(0.1)
+    controller.down = False
+    wait_for(lambda: status(job) == "cancelled")
+    assert job.repoutils_resolved == "0.9.0"

@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS job (
     -- Its command's process, and when that started, as another process may get the same ID later.
     pid INTEGER,
     pid_started TEXT,
+    repoutils_resolved TEXT,
+    repoutils_resolved_confirmed INTEGER NOT NULL DEFAULT 0,
     exit_code INTEGER,
     result TEXT
 );
@@ -65,6 +67,7 @@ class Batch(NamedTuple):
     lines: list[Line]
     # Only once these are the last lines.
     ending: Ending | None
+    repoutils_resolved: str | None = None
 
 
 class Store:
@@ -85,6 +88,14 @@ class Store:
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(_SCHEMA)
+        self._migrate()
+
+    def _migrate(self) -> None:
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(job)").fetchall()}
+        if "repoutils_resolved" not in columns:
+            self._db.execute("ALTER TABLE job ADD COLUMN repoutils_resolved TEXT")
+        if "repoutils_resolved_confirmed" not in columns:
+            self._db.execute("ALTER TABLE job ADD COLUMN repoutils_resolved_confirmed INTEGER NOT NULL DEFAULT 0")
 
     def close(self) -> None:
         self._db.close()
@@ -124,6 +135,13 @@ class Store:
         with self._transaction() as db:
             db.execute("UPDATE job SET pid = ?, pid_started = ? WHERE id = ?", (*process, job_id))
 
+    def set_repoutils_resolved(self, job_id: int, resolved: str) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "UPDATE job SET repoutils_resolved = ?, repoutils_resolved_confirmed = 0 WHERE id = ?",
+                (resolved, job_id),
+            )
+
     def add_line(self, job_id: int, time: str, text: str) -> None:
         with self._transaction() as db:
             db.execute(
@@ -143,7 +161,10 @@ class Store:
                 "SELECT sequence, time, text FROM line WHERE job_id = ? ORDER BY sequence LIMIT ?",
                 (job_id, MAX_LINES + 1),
             ).fetchall()
-            exit_code, result = db.execute("SELECT exit_code, result FROM job WHERE id = ?", (job_id,)).fetchone()
+            exit_code, result, repoutils_resolved, repoutils_resolved_confirmed = db.execute(
+                "SELECT exit_code, result, repoutils_resolved, repoutils_resolved_confirmed FROM job WHERE id = ?",
+                (job_id,),
+            ).fetchone()
         lines: list[Line] = []
         length = 0
         for line in map(Line._make, rows[:MAX_LINES]):
@@ -152,16 +173,20 @@ class Store:
                 break
             lines.append(line)
         is_last = exit_code is not None and len(lines) == len(rows)
-        return Batch(lines, Ending(exit_code, result) if is_last else None)
+        resolved = repoutils_resolved if repoutils_resolved and not repoutils_resolved_confirmed else None
+        return Batch(lines, Ending(exit_code, result) if is_last else None, resolved)
 
     def confirm(self, job_id: int, batch: Batch) -> None:
-        """Forget what the controller now has: the lines, and the whole job once it has the ending."""
+        """Forget what the controller now has: the lines, resolved version, and the whole job once it has the ending."""
         with self._transaction() as db:
             if batch.ending is not None:
                 db.execute("DELETE FROM job WHERE id = ?", (job_id,))
-            elif batch.lines:
-                last = batch.lines[-1].sequence
-                db.execute("DELETE FROM line WHERE job_id = ? AND sequence <= ?", (job_id, last))
+            else:
+                if batch.lines:
+                    last = batch.lines[-1].sequence
+                    db.execute("DELETE FROM line WHERE job_id = ? AND sequence <= ?", (job_id, last))
+                if batch.repoutils_resolved is not None:
+                    db.execute("UPDATE job SET repoutils_resolved_confirmed = 1 WHERE id = ?", (job_id,))
 
     def drop_job(self, job_id: int) -> None:
         with self._transaction() as db:

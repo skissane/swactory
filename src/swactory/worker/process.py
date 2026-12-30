@@ -30,6 +30,11 @@ class JobError(Exception):
     """A job that this worker won't run."""
 
 
+def clean_env() -> dict[str, str]:
+    """The process environment without the worker's own secrets."""
+    return {name: value for name, value in os.environ.items() if name not in _SECRET_VARIABLES}
+
+
 def build_command(repoutils: Sequence[str], job: Mapping[str, Any], *, isolate: bool) -> list[str]:
     """The command line for a job, or JobError.
 
@@ -96,11 +101,10 @@ class Command:
     """A running repoutils command, which gives each line of its standard error to on_line."""
 
     def __init__(self, args: Sequence[str], on_line: Callable[[str], None]) -> None:
-        env = {name: value for name, value in os.environ.items() if name not in _SECRET_VARIABLES}
         # In a session of its own, so that Ctrl-C in the worker's terminal reaches only the worker.
         self._process = subprocess.Popen(
             args,
-            env=env,
+            env=clean_env(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

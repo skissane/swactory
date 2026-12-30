@@ -12,7 +12,15 @@ from django.core.validators import RegexValidator
 from django.db import models
 from django.utils import timezone
 
-from swactory.protocol import LEASE_DURATION
+from swactory.protocol import (
+    LEASE_DURATION,
+    MAX_REPOUTILS_REF_LENGTH,
+    MAX_REPOUTILS_RESOLVED_LENGTH,
+    REPOUTILS_REPOSITORY,
+    REPOUTILS_SOURCES,
+    is_full_sha,
+    validate_repoutils,
+)
 
 
 class Worker(models.Model):
@@ -111,6 +119,12 @@ class Job(models.Model):
         XHIGH = "xhigh", "Extra high"
         MAX = "max", "Max"
 
+    class RepoutilsSource(models.TextChoices):
+        BUNDLED = "bundled", "Bundled"
+        LATEST = "latest", "Latest release"
+        VERSION = "version", "Specific version"
+        GIT = "git", "Git ref"
+
     class Status(models.TextChoices):
         QUEUED = "queued", "Queued"
         RUNNING = "running", "Running"
@@ -141,6 +155,19 @@ class Job(models.Model):
     )
     plan = models.BooleanField(default=False, help_text="Plan the issue first, unless it has a current plan.")
     review = models.BooleanField(default=False, help_text="Review the pull request once its checks finish.")
+    repoutils_source = models.CharField(
+        "Repoutils version", max_length=10, choices=RepoutilsSource, default=RepoutilsSource.BUNDLED
+    )
+    repoutils_ref = models.CharField(
+        "Version or git ref",
+        max_length=MAX_REPOUTILS_REF_LENGTH,
+        blank=True,
+        default="",
+        help_text=f"A PyPI version such as 0.7.0, or a branch, tag or commit of {REPOUTILS_REPOSITORY}.",
+    )
+    repoutils_resolved = models.CharField(
+        max_length=MAX_REPOUTILS_RESOLVED_LENGTH, blank=True, default="", editable=False
+    )
 
     requested_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="jobs"
@@ -196,6 +223,18 @@ class Job(models.Model):
         """Whether there's any use in asking to cancel it."""
         return not self.is_final and self.cancel_requested_at is None
 
+    @property
+    def repoutils_commit_url(self) -> str | None:
+        """The GitHub commit URL for a resolved git ref, or None."""
+        if self.repoutils_source == self.RepoutilsSource.GIT and is_full_sha(self.repoutils_resolved):
+            return f"https://github.com/{REPOUTILS_REPOSITORY}/commit/{self.repoutils_resolved}"
+        return None
+
+    @property
+    def repoutils_short_resolved(self) -> str:
+        """Abbreviated SHA for a full commit hash, or the resolved value as-is."""
+        return self.repoutils_resolved[:12] if is_full_sha(self.repoutils_resolved) else self.repoutils_resolved
+
     @override
     def clean(self) -> None:
         super().clean()
@@ -206,6 +245,10 @@ class Job(models.Model):
                     errors[field] = f"Only {self.Command.IMPLEMENT_ISSUE} takes this option."
         if self.harness == self.Harness.CODEX and self.effort == self.Effort.MAX:
             errors["effort"] = "Codex has no max effort."
+        if self.repoutils_source in REPOUTILS_SOURCES and (
+            error := validate_repoutils(self.repoutils_source, self.repoutils_ref)
+        ):
+            errors["repoutils_ref"] = error
         if errors:
             raise ValidationError(errors)
 

@@ -77,18 +77,28 @@ class Controller:
         """The name that the controller knows this worker by."""
         return str(self._post("heartbeat", {})["name"])
 
-    def claim(self, lease: str) -> dict[str, Any] | None:
+    def claim(self, lease: str, *, allow_repoutils_versions: bool = False) -> dict[str, Any] | None:
         """A job to run, if there is one."""
-        job: dict[str, Any] | None = self._post("claim", {"lease": lease})["job"]
+        body: dict[str, Any] = {"lease": lease, "allow_repoutils_versions": allow_repoutils_versions}
+        job: dict[str, Any] | None = self._post("claim", body)["job"]
         return job
 
-    def update(self, job_id: int, lease: str, lines: Sequence[Line], ending: Ending | None) -> bool:
+    def update(
+        self,
+        job_id: int,
+        lease: str,
+        lines: Sequence[Line],
+        ending: Ending | None,
+        repoutils_resolved: str | None = None,
+    ) -> bool:
         """Report on a job, and return whether to stop it."""
-        body = {
+        body: dict[str, Any] = {
             "lease": lease,
             "lines": [line._asdict() for line in lines],
             "ending": ending._asdict() if ending is not None else None,
         }
+        if repoutils_resolved is not None:
+            body["repoutils_resolved"] = repoutils_resolved
         return bool(self._post(f"jobs/{job_id}/update", body)["cancel"])
 
     def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
