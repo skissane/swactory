@@ -4,7 +4,7 @@
 .ruff_cache
 .mypy_cache
 .venv
-__pycache__
+**/__pycache__
 .coverage
 coverage.xml
 junit.xml
@@ -18,7 +18,7 @@ secret_key
 deploy
 .worker
 screenshots
-compose
+compose/*
+!compose/compose.yaml
 tests
 scripts
-install

@@ -25,12 +25,19 @@ A software factory: a web controller and workers that run coding agents on GitHu
 - `src/swactory/worker/` is the `swactory worker` command, which uses nothing from Django or from `core`.
   `runner.py` there sees one job through, `process.py` runs repoutils, and `store.py` keeps what the controller hasn't confirmed.
   Stop repoutils only with SIGINT, as SIGTERM leaves its agent running.
+  `install.py` there is `swactory worker-install`.
+  It installs a worker from a read-only release of one commit in `~/.local/share/swactory-worker/releases/`, as a systemd user unit or a launchd agent.
+  It also holds `swactory worker-service`, which the launchd agent runs.
 - `src/swactory/protocol.py` holds what the controller and its workers share, and uses nothing from Django.
-- `manage.py` runs Django's management commands, as does the `swactory` command, which also runs the worker.
+- `manage.py` runs Django's management commands, as does the `swactory` command, which also runs and installs the worker.
 - `tests/` holds the tests, which `just test` runs.
 - `scripts/screenshots.py` takes the screenshots of each page that CI posts to a pull request, so add new pages to it.
-- `install/` holds the scripts that install and upgrade the controller, and install a worker.
+- `install/` holds the scripts that install and upgrade the controller.
   They run on the host's own Python, with only the standard library, so keep them working on Python 3.12.
+  The image carries `install/` and `compose/compose.yaml`.
+  `install.py` copies them out to `/opt/swactory/releases/<commit>` and runs from there, so the host never runs a checkout's scripts.
+  `install_worker.py` there only moves a worker installed from a checkout to `swactory worker-install`.
+  `tests/fixtures/upgrade_before_releases.py.txt` is `upgrade.py` as it was before releases, which the test of the switch from a checkout runs.
   `docs/deployment.md` describes them.
 - `compose/` holds the Compose file that `install.py` installs, and an example of the settings that it writes.
 - `Dockerfile` builds the controller's image, which CI tests and, on `main`, publishes.

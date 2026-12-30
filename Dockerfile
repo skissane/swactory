@@ -46,6 +46,11 @@ RUN groupadd --system --gid 10001 swactory \
 
 COPY --from=builder /app /app
 
+# The host scripts and Compose file of this commit, which install.py copies out
+# to /opt/swactory/releases/<commit> and runs from there.
+COPY install /app/host/install
+COPY compose/compose.yaml /app/host/compose/compose.yaml
+
 RUN install -d -o swactory -g swactory -m 0700 /data
 VOLUME /data
 

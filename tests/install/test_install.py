@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -18,6 +19,8 @@ import pytest
 from install import install
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
+OLDER = "fedcba9876543210fedcba9876543210fedcba98"
+REPO = Path(__file__).resolve().parents[2]
 
 
 class FakeSystem(install.System):
@@ -37,8 +40,13 @@ class FakeSystem(install.System):
         local_images: Sequence[str] = (),
         images: str = "",
         buildx: bool = True,
+        no_installer: bool = False,
+        installer_rc: int = 0,
     ) -> None:
         self.buildx = buildx
+        self.no_installer = no_installer
+        self.installer_rc = installer_rc
+        self.installer_calls: list[tuple[Path, list[str]]] = []
         self.answers = list(answers)
         self.prompts: list[str] = []
         self._interactive = interactive
@@ -67,6 +75,20 @@ class FakeSystem(install.System):
                 return self.images
             case ["docker", "image", "rm", *_] | ["docker", "pull", *_] | ["docker", "buildx", "build", *_]:
                 return ""
+            case ["docker", "create", _]:
+                return "c0ffee\n"
+            case ["docker", "cp", "c0ffee:/app/host/.", destination]:
+                if self.no_installer:
+                    raise install.InstallError("`docker cp` failed: Could not find the file /app/host")
+                # As the Dockerfile copies them into the image.
+                shutil.copytree(
+                    REPO / "install", Path(destination, "install"), ignore=shutil.ignore_patterns("__pycache__")
+                )
+                Path(destination, "compose").mkdir()
+                shutil.copy(REPO / "compose" / "compose.yaml", Path(destination, "compose"))
+                return ""
+            case ["docker", "rm", "--volumes", "c0ffee"]:
+                return ""
             case ["docker", *_]:
                 return "29.1.3\n"
             case ["git", "-c", _, "-C", _, "rev-parse", "HEAD"]:
@@ -75,6 +97,11 @@ class FakeSystem(install.System):
                 return ""
             case _:
                 raise AssertionError(command)
+
+    @override
+    def run_installer(self, script: Path, args: Sequence[str]) -> int:
+        self.installer_calls.append((script, list(args)))
+        return self.installer_rc
 
     @override
     def time_zone(self) -> str | None:
@@ -219,9 +246,10 @@ def test_dry_run_keeps_the_existing_env_file() -> None:
 
 
 def test_dry_run_image_flags() -> None:
-    status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--image=ghcr.io/skissane/swactory:sha-old")
+    image = f"ghcr.io/skissane/swactory:sha-{OLDER}"
+    status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), f"--image={image}")
     assert status == 0, stderr
-    assert env_values(stdout)["SWACTORY_IMAGE"] == "ghcr.io/skissane/swactory:sha-old"
+    assert env_values(stdout)["SWACTORY_IMAGE"] == image
     status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--build")
     assert status == 0, stderr
     assert env_values(stdout)["SWACTORY_IMAGE"] == f"swactory:local-{COMMIT}"
@@ -462,9 +490,26 @@ def paths(root: Path) -> install.Paths:
     )
 
 
-def run_main(system: FakeSystem, where: install.Paths, *args: str) -> tuple[int, str, str]:
+def make_release(where: install.Paths, commit: str = COMMIT) -> Path:
+    """A release of ``commit``, as install.py copies it out of the image (but with an empty install/)."""
+    release = where.releases_dir / commit
+    (release / "compose").mkdir(parents=True, exist_ok=True)
+    shutil.copy(REPO / "compose" / "compose.yaml", release / "compose")
+    (release / "install").mkdir(exist_ok=True)
+    return release.resolve()
+
+
+def run_main(
+    system: FakeSystem, where: install.Paths, *args: str, release: str | None = COMMIT
+) -> tuple[int, str, str]:
+    """Run install.py from ``release``'s release, or with None from this checkout."""
     stdout, stderr = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+    source = make_release(where, release) if release is not None else install.REPO_DIR
+    with (
+        mock.patch.object(install, "REPO_DIR", source),
+        contextlib.redirect_stdout(stdout),
+        contextlib.redirect_stderr(stderr),
+    ):
         status = install.main(list(args), system, where)
     return status, stdout.getvalue(), stderr.getvalue()
 
@@ -500,18 +545,18 @@ def test_first_install(tmp_path: Path) -> None:
     assert (request_file, 10001, 10001) in system.chowned
     assert where.unit_file.read_text() == install.render_unit("/usr/bin/docker", where, where.env_file)
     assert mode(where.unit_file) == 0o644
-    assert where.upgrade_script.read_text() == install.render_upgrade_script(install.REPO_DIR)
+    assert where.current.readlink() == (where.releases_dir / COMMIT).resolve()
+    assert where.upgrade_script.read_text() == install.render_upgrade_script(where.current)
     assert mode(where.upgrade_script) == 0o755
     assert where.upgrade_unit_file.read_text() == install.render_upgrade_service(
-        where.upgrade_dir, where.upgrade_script, install.REPO_DIR
+        where.upgrade_dir, where.upgrade_script, where.current
     )
     assert mode(where.upgrade_unit_file) == 0o644
     assert where.upgrade_path_file.read_text() == install.render_upgrade_path(request_file)
     assert mode(where.upgrade_path_file) == 0o644
 
     init_status_cmd = (
-        f"{sys.executable} {install.REPO_DIR / 'install' / 'upgrade.py'}"
-        f" --init-status --upgrade-dir {where.upgrade_dir}"
+        f"{sys.executable} {where.current / 'install' / 'upgrade.py'} --init-status --upgrade-dir {where.upgrade_dir}"
     )
     assert system.commands[-12:] == [
         f"docker image inspect {image}",
@@ -531,6 +576,7 @@ def test_first_install(tmp_path: Path) -> None:
     assert "Removed old image swactory:local-1" in stdout
     assert "Web UI: http://127.0.0.1:8387/" in stdout
     assert "Web UI: https://swactory.example.com/" in stdout
+    assert f"Health check: sudo {where.current}/install/install.py --check" in stdout
 
 
 def upgrade_env(where: install.Paths) -> str:
@@ -570,7 +616,7 @@ def test_upgrade(tmp_path: Path) -> None:
     system = FakeSystem(files=True, active=True, local_images=[image])
     status, stdout, stderr = run_main(system, where)
     assert status == 0, stderr
-    assert where.upgrade_script.read_text() == install.render_upgrade_script(install.REPO_DIR)
+    assert where.upgrade_script.read_text() == install.render_upgrade_script(where.current)
     assert mode(where.upgrade_script) == 0o755
     assert "swactory is already running and up to date" in stdout
     assert "systemctl restart swactory-upgrade.path" in system.commands
@@ -579,42 +625,12 @@ def test_upgrade(tmp_path: Path) -> None:
     assert "systemctl restart swactory-upgrade.service" not in system.commands
 
 
-def test_install_with_an_earlier_image(tmp_path: Path) -> None:
-    where = paths(tmp_path)
-    where.config_dir.mkdir()
-    where.env_file.write_text(upgrade_env(where))
-    system = FakeSystem(files=True)
-    status, _stdout, stderr = run_main(system, where, "--image=ghcr.io/skissane/swactory:sha-older")
-    assert status == 0, stderr
-    assert install.parse_env_file(where.env_file.read_text())["SWACTORY_IMAGE"] == "ghcr.io/skissane/swactory:sha-older"
-    assert "docker pull ghcr.io/skissane/swactory:sha-older" in system.commands
-    assert "systemctl start swactory" in system.commands
-
-
-def test_install_with_build(tmp_path: Path) -> None:
-    where = paths(tmp_path)
-    where.config_dir.mkdir()
-    where.env_file.write_text(upgrade_env(where))
-    image = f"swactory:local-{COMMIT}"
-    # Built every time, and restarted even if nothing else changed, since the build may have.
-    for _ in range(2):
-        system = FakeSystem(files=True, active=True, local_images=[image])
-        status, _stdout, stderr = run_main(system, where, "--build")
-        assert status == 0, stderr
-        assert (
-            f"docker buildx build --load --build-arg SWACTORY_COMMIT_ID={COMMIT} -t {image} {install.REPO_DIR}"
-            in system.commands
-        )
-        assert "systemctl restart swactory" in system.commands
-    assert install.parse_env_file(where.env_file.read_text())["SWACTORY_IMAGE"] == image
-
-
 def test_install_with_build_needs_buildx(tmp_path: Path) -> None:
     where = paths(tmp_path)
     where.config_dir.mkdir()
     where.env_file.write_text(upgrade_env(where))
     system = FakeSystem(files=True, buildx=False)
-    status, _, stderr = run_main(system, where, "--build")
+    status, _, stderr = run_main(system, where, "--build", release=None)
     assert status == 1
     assert stderr == "install.py: error: docker buildx not found; install docker-buildx\n"
     assert not any(command.startswith("docker buildx build") for command in system.commands)
@@ -627,8 +643,9 @@ def test_install_when_the_pull_fails(tmp_path: Path) -> None:
     status, _stdout, stderr = run_main(system, where)
     assert status == 1
     assert "use --build" in stderr
-    # Nothing was written.
-    assert list(tmp_path.iterdir()) == []
+    # Nothing was written, besides the release run_main made.
+    assert list(tmp_path.iterdir()) == [where.compose_dir]
+    assert list(where.compose_dir.iterdir()) == [where.releases_dir]
 
 
 def test_install_when_the_service_fails(tmp_path: Path) -> None:
@@ -657,9 +674,16 @@ def test_install_needs_everything_compose_needs(tmp_path: Path) -> None:
 
 
 def test_install_needs_the_compose_file(tmp_path: Path) -> None:
-    system = FakeSystem(files=True)
-    with mock.patch.object(install, "REPO_DIR", tmp_path / "checkout"):
-        status, _stdout, stderr = run_main(system, paths(tmp_path))
+    where = paths(tmp_path)
+    release = where.releases_dir / COMMIT
+    release.mkdir(parents=True)
+    with (
+        mock.patch.object(install, "REPO_DIR", release.resolve()),
+        contextlib.redirect_stdout(io.StringIO()),
+        contextlib.redirect_stderr(io.StringIO()) as stderr_buffer,
+    ):
+        status = install.main([], FakeSystem(files=True), where)
+    stderr = stderr_buffer.getvalue()
     assert status == 1
     assert "compose/compose.yaml not found" in stderr
 
@@ -696,6 +720,7 @@ def installed(tmp_path: Path) -> install.Paths:
 
 def test_uninstall(tmp_path: Path) -> None:
     where = installed(tmp_path)
+    where.current.symlink_to(make_release(where))
     system = FakeSystem(files=True)
     status, stdout, stderr = run_main(system, where, "--uninstall")
     assert status == 0, stderr
