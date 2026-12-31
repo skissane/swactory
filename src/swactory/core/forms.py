@@ -157,16 +157,14 @@ class DashboardSettingsForm(forms.ModelForm[DashboardSettings]):
 
     @override
     def save(self, commit: bool = True) -> DashboardSettings:
-        if not commit:
-            instance = super().save(commit=False)
-            instance.pk = 1
-            return instance
-        instance, _ = DashboardSettings.objects.update_or_create(
-            pk=1,
-            defaults={
-                "cache_ttl_minutes": self.cleaned_data["cache_ttl_minutes"],
-                "job_history_days": self.cleaned_data["job_history_days"],
-            },
-        )
-        self.instance = instance
-        return instance
+        """Save the one row with update_or_create, so that two first saves at once don't collide."""
+        instance = super().save(commit=False)
+        if commit:
+            self.instance, _ = DashboardSettings.objects.update_or_create(
+                pk=1,
+                defaults={
+                    "cache_ttl_minutes": instance.cache_ttl_minutes,
+                    "job_history_days": instance.job_history_days,
+                },
+            )
+        return self.instance

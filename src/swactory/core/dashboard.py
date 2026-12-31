@@ -15,12 +15,10 @@ from django.urls import reverse
 from django.utils import timezone
 
 from swactory.core import github, jobs
-from swactory.core.models import CheckCounts, DashboardSettings, Job, RepositorySnapshot
+from swactory.core.models import CheckCounts, Job, RepositorySnapshot
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TTL = timedelta(minutes=DashboardSettings.DEFAULT_CACHE_TTL_MINUTES)
-DEFAULT_JOB_WINDOW = timedelta(days=DashboardSettings.DEFAULT_JOB_HISTORY_DAYS)
 BATCH_SIZE = 12
 REFRESH_LOCK_TIMEOUT = timedelta(seconds=60)
 
@@ -85,17 +83,16 @@ def get_snapshots(repositories: Iterable[str]) -> dict[str, RepositorySnapshot]:
     return RepositorySnapshot.objects.in_bulk(normalized, field_name="repository")
 
 
-def stale_repositories(repositories: Iterable[str], *, ttl: timedelta | None = None) -> list[str]:
+def stale_repositories(repositories: Iterable[str], *, ttl: timedelta) -> list[str]:
     """Return normalized repository names whose snapshots are missing or older than ttl."""
     normalized = _normalize(repositories)
     if not normalized:
         return []
-    effective_ttl = ttl if ttl is not None else DashboardSettings.load().cache_ttl
     snapshots = RepositorySnapshot.objects.in_bulk(normalized, field_name="repository")
-    return [repo for repo in normalized if repo not in snapshots or snapshots[repo].is_stale(effective_ttl)]
+    return [repo for repo in normalized if repo not in snapshots or snapshots[repo].is_stale(ttl)]
 
 
-def has_stale_snapshots(repositories: Iterable[str], *, ttl: timedelta | None = None) -> bool:
+def has_stale_snapshots(repositories: Iterable[str], *, ttl: timedelta) -> bool:
     """Return whether any requested repository has a missing or stale snapshot."""
     return bool(stale_repositories(repositories, ttl=ttl))
 
@@ -383,7 +380,7 @@ def _refresh_chunk(chunk: list[str], *, force: bool, ttl: timedelta, error: str 
 
 
 def refresh_snapshots(
-    repositories: Iterable[str], *, force: bool = False, ttl: timedelta | None = None
+    repositories: Iterable[str], *, force: bool = False, ttl: timedelta
 ) -> dict[str, RepositorySnapshot]:
     """Refresh stale (or all, when force=True) repository snapshots and return the latest cache.
 
@@ -397,14 +394,13 @@ def refresh_snapshots(
     if not github.token():
         return get_snapshots(normalized)
 
-    effective_ttl = ttl if ttl is not None else DashboardSettings.load().cache_ttl
-    candidates = normalized if force else stale_repositories(normalized, ttl=effective_ttl)
+    candidates = normalized if force else stale_repositories(normalized, ttl=ttl)
     for start in range(0, len(candidates), BATCH_SIZE):
         try:
-            _refresh_chunk(candidates[start : start + BATCH_SIZE], force=force, ttl=effective_ttl)
+            _refresh_chunk(candidates[start : start + BATCH_SIZE], force=force, ttl=ttl)
         except github.AccessError as exc:
             # Don't compound timeouts or refusals: record the error for the rest without calling GitHub.
-            _refresh_chunk(candidates[start:], force=force, ttl=effective_ttl, error=str(exc))
+            _refresh_chunk(candidates[start:], force=force, ttl=ttl, error=str(exc))
             break
     return get_snapshots(normalized)
 
@@ -494,14 +490,13 @@ def _filtered_jobs_url(base_url: str, repository: str, *statuses: str) -> str:
     return f"{base_url}?{urlencode(params)}"
 
 
-def get_job_counts(repositories: Iterable[str], *, window: timedelta | None = None) -> dict[str, JobCounts]:
+def get_job_counts(repositories: Iterable[str], *, window: timedelta) -> dict[str, JobCounts]:
     """Aggregate live Swactory job counts for the given repositories in a single query."""
     normalized = _normalize(repositories)
     if not normalized:
         return {}
-    effective_window = window if window is not None else DashboardSettings.load().job_history_window
     jobs.expire_leases()
-    cutoff = timezone.now() - effective_window
+    cutoff = timezone.now() - window
     rows = (
         Job.objects.filter(repository__in=normalized)
         .values("repository")

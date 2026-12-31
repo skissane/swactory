@@ -10,7 +10,7 @@ from django.test import Client
 from django.utils import timezone
 from pytest_django import Settings
 
-from swactory.core import dashboard, github, jobs
+from swactory.core import github, jobs
 from swactory.core.forms import DashboardSettingsForm
 from swactory.core.models import DashboardSettings, Job, Portfolio, RepositorySnapshot, Worker
 
@@ -74,9 +74,15 @@ def test_form_save_commit_false_does_not_write() -> None:
     form = DashboardSettingsForm({"cache_ttl_minutes": "45", "job_history_days": "14"})
     assert form.is_valid()
     unsaved = form.save(commit=False)
-    assert unsaved.pk == 1
     assert unsaved.cache_ttl_minutes == 45
     assert unsaved.job_history_days == 14
+    assert DashboardSettings.objects.count() == 0
+
+
+def test_form_save_refuses_invalid_data() -> None:
+    form = DashboardSettingsForm({"cache_ttl_minutes": "0", "job_history_days": "14"})
+    with pytest.raises(ValueError, match="didn't validate"):
+        form.save()
     assert DashboardSettings.objects.count() == 0
 
 
@@ -216,19 +222,15 @@ def test_dashboard_uses_persisted_cache_ttl(
 
     # With TTL=5m, a 10-minute-old snapshot is stale.
     DashboardSettings.objects.update_or_create(pk=1, defaults={"cache_ttl_minutes": 5, "job_history_days": 7})
-    assert dashboard.stale_repositories(["owner/website"]) == ["owner/website"]
-    assert dashboard.has_stale_snapshots(["owner/website"]) is True
     html_stale = admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
     assert 'id="dashboard-auto-refresh"' in html_stale
 
     # With TTL=60m, the same 10-minute-old snapshot is fresh.
     DashboardSettings.objects.update_or_create(pk=1, defaults={"cache_ttl_minutes": 60, "job_history_days": 7})
-    assert dashboard.stale_repositories(["owner/website"]) == []
-    assert dashboard.has_stale_snapshots(["owner/website"]) is False
     html_fresh = admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
     assert 'id="dashboard-auto-refresh"' not in html_fresh
 
-    # refresh_snapshots(..., force=False) respects persisted TTL and skips fresh snapshots.
+    # Refreshing without force respects persisted TTL and skips fresh snapshots.
     graphql_calls = 0
 
     def fake_graphql(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -248,12 +250,12 @@ def test_dashboard_uses_persisted_cache_ttl(
 
     monkeypatch.setattr(github, "graphql", fake_graphql)
 
-    dashboard.refresh_snapshots(["owner/website"], force=False)
+    admin_client.post(f"/portfolios/{portfolio.pk}/refresh/")
     assert graphql_calls == 0
 
-    # Lowering TTL to 5m causes refresh_snapshots(..., force=False) to call GitHub.
+    # Lowering TTL to 5m makes refreshing without force call GitHub.
     DashboardSettings.objects.update_or_create(pk=1, defaults={"cache_ttl_minutes": 5, "job_history_days": 7})
-    dashboard.refresh_snapshots(["owner/website"], force=False)
+    admin_client.post(f"/portfolios/{portfolio.pk}/refresh/")
     assert graphql_calls == 1
 
 
@@ -282,8 +284,6 @@ def test_dashboard_uses_persisted_job_history_days(admin_client: Client) -> None
 
     # Window of 2 days includes only job 1 (1 succeeded, 0 failed).
     DashboardSettings.objects.update_or_create(pk=1, defaults={"cache_ttl_minutes": 15, "job_history_days": 2})
-    counts_2d = dashboard.get_job_counts(["owner/website"])
-    assert counts_2d["owner/website"] == dashboard.JobCounts(succeeded=1, failed=0)
     html_2d = admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
     assert "<th>Jobs (2d)</th>" in html_2d
     assert ">1 succeeded</a>" in html_2d
@@ -291,9 +291,6 @@ def test_dashboard_uses_persisted_job_history_days(admin_client: Client) -> None
 
     # Window of 30 days includes all 3 jobs (2 succeeded, 1 failed) on both full page and htmx fragment.
     DashboardSettings.objects.update_or_create(pk=1, defaults={"cache_ttl_minutes": 15, "job_history_days": 30})
-    counts_30d = dashboard.get_job_counts(["owner/website"])
-    assert counts_30d["owner/website"] == dashboard.JobCounts(succeeded=2, failed=1)
-
     html_30d = admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
     assert "<th>Jobs (30d)</th>" in html_30d
     assert ">2 succeeded</a>" in html_30d
