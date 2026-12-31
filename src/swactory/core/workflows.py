@@ -8,6 +8,7 @@ from typing import Any
 from urllib.parse import quote
 
 import yaml
+from django.db.models import F
 from django.urls import reverse
 from django.utils import timezone
 
@@ -21,6 +22,7 @@ RUN_EVENTS = frozenset({"schedule", "workflow_dispatch"})
 _REPOSITORY_RE = re.compile(r"\A([a-z0-9][a-z0-9-]*)/((?!\.{1,2}\Z)[a-z0-9._-]+)\Z")
 _WORKFLOW_FILE_RE = re.compile(r"\A[A-Za-z0-9._-]+\.(?:ya?ml)\Z")
 _INPUT_TYPES = frozenset({"string", "number", "boolean", "choice", "environment"})
+_BUCKETS = frozenset({"passed", "failed", "pending", "neutral"})
 _FAILED_CONCLUSIONS = frozenset({"failure", "timed_out", "startup_failure", "action_required"})
 _PENDING_STATUSES = frozenset({"queued", "in_progress", "waiting", "requested", "pending"})
 
@@ -86,6 +88,14 @@ class WorkflowEntry:
     dispatch_url: str
 
 
+def _scalar(value: Any) -> str | None:
+    """Return a YAML scalar as text, or None for anything else.
+
+    Only scalars are turned into text, as a few YAML anchors can make a list or mapping exponentially long.
+    """
+    return str(value) if isinstance(value, str | int | float | bool) else None
+
+
 def _parse_inputs(raw_inputs: Any) -> list[dict[str, Any]]:
     """Normalize workflow_dispatch.inputs into a JSON-serializable list."""
     if not isinstance(raw_inputs, dict):
@@ -97,9 +107,8 @@ def _parse_inputs(raw_inputs: Any) -> list[dict[str, Any]]:
         spec = raw_spec if isinstance(raw_spec, dict) else {}
         raw_type = spec.get("type")
         input_type = raw_type if isinstance(raw_type, str) and raw_type in _INPUT_TYPES else "string"
-        raw_desc = spec.get("description")
-        description = str(raw_desc).strip()[:300] if raw_desc is not None else ""
-        required = bool(spec.get("required", False))
+        description = (_scalar(spec.get("description")) or "").strip()[:300]
+        required = spec.get("required") is True
         raw_default = spec.get("default")
         default: str | bool | None
         if input_type == "boolean":
@@ -110,10 +119,10 @@ def _parse_inputs(raw_inputs: Any) -> list[dict[str, Any]]:
             else:
                 default = False
         else:
-            default = None if raw_default is None else str(raw_default)
+            default = _scalar(raw_default)
         options: list[str] = []
         if input_type == "choice" and isinstance(spec.get("options"), list):
-            options = [str(opt) for opt in spec["options"] if opt is not None]
+            options = [opt for raw_opt in spec["options"] if (opt := _scalar(raw_opt)) is not None]
         parsed.append(
             {
                 "name": raw_name,
@@ -301,9 +310,9 @@ def _fetch_workflows(
     for wf in snapshot.workflows:
         file_name = wf["file"]
         meta = workflows_meta.get(f".github/workflows/{file_name}")
-        ident = str(meta["id"]) if isinstance(meta, dict) and type(meta.get("id")) is int else quote(file_name, safe="")
-        prev = cache.runs.get(file_name) if isinstance(cache.runs, dict) else None
-        prev_etag = prev.get("etag", "") if isinstance(prev, dict) and prev.get("branch") == default_branch else ""
+        ident = str(meta["id"]) if meta is not None else quote(file_name, safe="")
+        prev = cache.runs.get(file_name)
+        prev_etag = prev["etag"] if prev is not None and prev["branch"] == default_branch else ""
         try:
             runs_resp = github.get_conditional(
                 f"repos/{owner}/{name}/actions/workflows/{ident}/runs?branch={branch_param}&per_page=100",
@@ -312,7 +321,7 @@ def _fetch_workflows(
         except github.NotFoundError:
             new_runs[file_name] = {"etag": "", "branch": default_branch, "latest": None, "counts": {}, "total": 0}
             continue
-        if runs_resp.not_modified and isinstance(prev, dict):
+        if runs_resp.not_modified and prev is not None:
             new_runs[file_name] = {**prev, "etag": runs_resp.etag}
         else:
             latest, counts, total = _summarize_runs(runs_resp.data, default_branch=default_branch)
@@ -360,6 +369,15 @@ def load(repository_name: str, snapshot: RepositorySnapshot | None) -> Repositor
     return rows.get()
 
 
+def invalidate(repository: str) -> None:
+    """Make the next load fetch from GitHub again, while still showing what was cached until then."""
+    RepositoryWorkflows.objects.filter(repository=repository.strip().lower(), fetched_at__isnull=False).update(
+        fetched_at=F("fetched_at") - DashboardSettings.load().cache_ttl - timedelta(seconds=1),
+        error="",
+        attempted_at=None,
+    )
+
+
 def actions_workflow_url(repository: str, workflow_file: str) -> str:
     """Return the GitHub Actions page URL for a workflow file."""
     return f"{github.LOGIN_URL}/{repository}/actions/workflows/{quote(workflow_file, safe='')}"
@@ -368,11 +386,8 @@ def actions_workflow_url(repository: str, workflow_file: str) -> str:
 def workflow_id_for(repository: str, workflow_file: str) -> int | str:
     """Return the cached numeric GitHub workflow ID if known, otherwise the filename."""
     cache = RepositoryWorkflows.objects.filter(repository=repository.strip().lower()).first()
-    if cache and isinstance(cache.workflows_meta, dict):
-        meta = cache.workflows_meta.get(f".github/workflows/{workflow_file}")
-        if isinstance(meta, dict) and type(meta.get("id")) is int:
-            return int(meta["id"])
-    return workflow_file
+    meta = cache.workflows_meta.get(f".github/workflows/{workflow_file}") if cache is not None else None
+    return int(meta["id"]) if meta is not None else workflow_file
 
 
 def build_entries(
@@ -387,43 +402,39 @@ def build_entries(
     if snapshot is None or not snapshot.workflows:
         return []
     repo = repository.strip().lower()
-    meta_map = cache.workflows_meta if isinstance(cache.workflows_meta, dict) else {}
-    runs_map = cache.runs if isinstance(cache.runs, dict) else {}
     entries: list[WorkflowEntry] = []
+    # The cache holds only what _fetch_workflows wrote, which _parse_workflows_meta and _summarize_runs checked.
     for wf in snapshot.workflows:
         file_name = str(wf["file"])
-        meta = meta_map.get(f".github/workflows/{file_name}")
-        state = str(meta.get("state") or "") if isinstance(meta, dict) else ""
+        meta = cache.workflows_meta.get(f".github/workflows/{file_name}")
+        state = meta["state"] if meta is not None else ""
         state_label, state_badge = _STATE_DISPLAY.get(
             state, (_human_label(state), "badge-archived") if state else ("", "")
         )
 
-        run_info = runs_map.get(file_name)
-        latest_raw = run_info.get("latest") if isinstance(run_info, dict) else None
-        latest: RunSummary | None = None
-        if isinstance(latest_raw, dict):
-            raw_url = latest_raw.get("url")
-            url = raw_url if isinstance(raw_url, str) and raw_url.startswith(f"{github.LOGIN_URL}/") else ""
-            latest = RunSummary(
-                label=str(latest_raw.get("label") or "Unknown"),
-                bucket=str(latest_raw.get("bucket") or "neutral"),
-                url=url,
-                created_at=str(latest_raw.get("created_at") or ""),
-                event=str(latest_raw.get("event") or ""),
+        run_info = cache.runs.get(file_name) or {"latest": None, "counts": {}, "total": 0}
+        latest_raw = run_info["latest"]
+        latest = (
+            RunSummary(
+                label=latest_raw["label"],
+                # The bucket becomes part of a class name.
+                bucket=latest_raw["bucket"] if latest_raw["bucket"] in _BUCKETS else "neutral",
+                url=latest_raw["url"],
+                created_at=latest_raw["created_at"],
+                event=latest_raw["event"],
             )
-
-        raw_counts = run_info.get("counts") if isinstance(run_info, dict) else None
-        counts: list[ConclusionCount] = []
-        if isinstance(raw_counts, dict):
-            ordered_keys = [k for k in _COUNT_ORDER if k in raw_counts] + sorted(
-                k for k in raw_counts if k not in _COUNT_ORDER
-            )
-            for key in ordered_keys:
-                val = raw_counts[key]
-                if type(val) is int and val > 0:
-                    counts.append(ConclusionCount(label=_human_label(key), count=val, bucket=_bucket_count_key(key)))
-
-        total_runs = int(run_info.get("total", 0)) if isinstance(run_info, dict) else 0
+            if latest_raw is not None
+            else None
+        )
+        raw_counts: dict[str, int] = run_info["counts"]
+        ordered_keys = [k for k in _COUNT_ORDER if k in raw_counts] + sorted(
+            k for k in raw_counts if k not in _COUNT_ORDER
+        )
+        counts = [
+            ConclusionCount(label=_human_label(key), count=raw_counts[key], bucket=_bucket_count_key(key))
+            for key in ordered_keys
+        ]
+        total_runs = int(run_info["total"])
         has_dispatch = bool(wf.get("has_dispatch"))
         dispatch_url = (
             reverse("workflow_dispatch", args=[portfolio_id, repository_id, file_name]) if has_dispatch else ""

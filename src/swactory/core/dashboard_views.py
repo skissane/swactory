@@ -14,7 +14,6 @@ from swactory.core.models import (
     Portfolio,
     PortfolioRepository,
     RepositorySnapshot,
-    RepositoryWorkflows,
 )
 from swactory.core.views import check_staff
 
@@ -142,7 +141,7 @@ def workflow_dispatch(request: HttpRequest, portfolio_id: int, repository_id: in
     workflow = next(
         (
             wf
-            for wf in (snapshot.workflows if snapshot is not None else [])
+            for wf in (snapshot.workflows if snapshot is not None else None) or []
             if wf.get("file") == workflow_file and wf.get("has_dispatch")
         ),
         None,
@@ -181,7 +180,7 @@ def workflow_dispatch(request: HttpRequest, portfolio_id: int, repository_id: in
             except github.AccessError as exc:
                 form.add_error(None, str(exc))
             else:
-                RepositoryWorkflows.objects.filter(repository=repo_key).update(fetched_at=None)
+                workflows.invalidate(repo_key)
                 return redirect(run_url or workflows.actions_workflow_url(repo_key, workflow_file))
 
     return render(

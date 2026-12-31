@@ -14,7 +14,7 @@ import urllib.request
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import IO, Any, override
+from typing import IO, Any, cast, override
 
 from django.conf import settings
 
@@ -169,25 +169,34 @@ def _parse_json_object(raw: bytes) -> dict[str, Any]:
     return answer
 
 
+def _send(request: urllib.request.Request) -> tuple[int, bytes, http.client.HTTPMessage]:
+    """Send a request and return its status, body and headers, or raise GitHub's refusal.
+
+    A 304 Not Modified, which only a conditional request gets, comes back as an answer with an empty body.
+    """
+    try:
+        with urllib.request.build_opener(_RedirectsInApi).open(request, timeout=TIMEOUT) as response:
+            headers: http.client.HTTPMessage = response.headers
+            return response.status, response.read(), headers
+    except urllib.error.HTTPError as e:
+        with e:
+            if e.code == 304:
+                # HTTPError is typed with a plain Message, though it carries the HTTPMessage of the answer.
+                return 304, b"", cast(http.client.HTTPMessage, e.headers)
+            raise (NotFoundError if e.code == 404 else AccessError)(_refusal(e)) from e
+    except (OSError, http.client.HTTPException) as e:
+        raise AccessError(f"GitHub can't be reached: {e}") from e
+
+
 def _api_request(
     path: str,
     *,
     data: bytes | None = None,
     content_type: str | None = None,
-    extra_headers: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], http.client.HTTPMessage]:
     """Send an authenticated API request and return the JSON object and response headers."""
-    request = _build_api_request(path, data=data, content_type=content_type, extra_headers=extra_headers)
-    try:
-        with urllib.request.build_opener(_RedirectsInApi).open(request, timeout=TIMEOUT) as response:
-            raw: bytes = response.read()
-            response_headers: http.client.HTTPMessage = response.headers
-    except urllib.error.HTTPError as e:
-        with e:
-            raise (NotFoundError if e.code == 404 else AccessError)(_refusal(e)) from e
-    except (OSError, http.client.HTTPException) as e:
-        raise AccessError(f"GitHub can't be reached: {e}") from e
-    return _parse_json_object(raw), response_headers
+    _, raw, headers = _send(_build_api_request(path, data=data, content_type=content_type))
+    return _parse_json_object(raw), headers
 
 
 def _get(path: str) -> tuple[dict[str, Any], http.client.HTTPMessage]:
@@ -200,24 +209,11 @@ def get_conditional(path: str, *, etag: str = "") -> ConditionalResponse:
 
     Never call this inside a database transaction.
     """
-    extra_headers = {"If-None-Match": etag} if etag else None
-    request = _build_api_request(path, extra_headers=extra_headers)
-    try:
-        with urllib.request.build_opener(_RedirectsInApi).open(request, timeout=TIMEOUT) as response:
-            raw: bytes = response.read()
-            response_headers: http.client.HTTPMessage = response.headers
-    except urllib.error.HTTPError as e:
-        with e:
-            if e.code == 304:
-                return ConditionalResponse(not_modified=True, data=None, etag=e.headers.get("ETag") or etag)
-            raise (NotFoundError if e.code == 404 else AccessError)(_refusal(e)) from e
-    except (OSError, http.client.HTTPException) as e:
-        raise AccessError(f"GitHub can't be reached: {e}") from e
-    return ConditionalResponse(
-        not_modified=False,
-        data=_parse_json_object(raw),
-        etag=response_headers.get("ETag") or "",
-    )
+    request = _build_api_request(path, extra_headers={"If-None-Match": etag} if etag else None)
+    status, raw, headers = _send(request)
+    if status == 304:
+        return ConditionalResponse(not_modified=True, data=None, etag=headers.get("ETag") or etag)
+    return ConditionalResponse(not_modified=False, data=_parse_json_object(raw), etag=headers.get("ETag") or "")
 
 
 def list_environments(repository: str) -> list[str]:
@@ -255,15 +251,7 @@ def dispatch_workflow(
         data=json.dumps(payload).encode(),
         content_type="application/json",
     )
-    try:
-        with urllib.request.build_opener(_RedirectsInApi).open(request, timeout=TIMEOUT) as response:
-            status: int = response.status
-            raw: bytes = response.read()
-    except urllib.error.HTTPError as e:
-        with e:
-            raise (NotFoundError if e.code == 404 else AccessError)(_refusal(e)) from e
-    except (OSError, http.client.HTTPException) as e:
-        raise AccessError(f"GitHub can't be reached: {e}") from e
+    status, raw, _ = _send(request)
     if status == 204 or not raw.strip():
         return ""
     answer = _parse_json_object(raw)

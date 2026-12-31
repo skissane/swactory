@@ -1,5 +1,6 @@
 """The app's forms."""
 
+import math
 import re
 from collections.abc import Mapping
 from typing import Any, ClassVar, cast, override
@@ -170,6 +171,16 @@ class DashboardSettingsForm(forms.ModelForm[DashboardSettings]):
         return self.instance
 
 
+def _validate_number(value: str) -> None:
+    """Refuse what GitHub wouldn't take as a number input, before asking it."""
+    try:
+        number = float(value)
+    except ValueError:
+        number = math.nan
+    if not math.isfinite(number):
+        raise ValidationError("Enter a number.")
+
+
 class WorkflowDispatchForm(forms.Form):
     """Dynamic form built from a workflow's `workflow_dispatch.inputs` plus `ref`."""
 
@@ -183,7 +194,7 @@ class WorkflowDispatchForm(forms.Form):
     ) -> None:
         super().__init__(*args, **kwargs)
         self._default_branch = default_branch
-        self._input_map: list[tuple[str, str, str]] = []
+        self._input_map: list[tuple[str, str, str, Any]] = []
         self.fields["ref"] = forms.CharField(
             label="Branch or tag",
             required=not default_branch,
@@ -191,7 +202,6 @@ class WorkflowDispatchForm(forms.Form):
             help_text=f"Defaults to {default_branch}." if default_branch else "",
             widget=forms.TextInput(attrs={"placeholder": default_branch}),
         )
-        env_list = list(environments or [])
         for index, spec in enumerate(workflow_inputs):
             field_name = f"input_{index}"
             yaml_name = str(spec["name"])
@@ -199,59 +209,44 @@ class WorkflowDispatchForm(forms.Form):
             required = bool(spec.get("required", False))
             description = str(spec.get("description") or "")
             default = spec.get("default")
-            self._input_map.append((field_name, yaml_name, input_type))
+            self._input_map.append((field_name, yaml_name, input_type, default))
+            field: forms.Field
             if input_type == "boolean":
-                self.fields[field_name] = forms.BooleanField(
-                    label=yaml_name,
-                    required=False,
-                    initial=bool(default),
-                    help_text=description,
+                field = forms.BooleanField(required=False, initial=bool(default))
+            elif input_type in ("choice", "environment"):
+                options = (
+                    [str(opt) for opt in spec.get("options") or []] if input_type == "choice" else environments or []
                 )
-            elif input_type == "choice":
-                options = [str(opt) for opt in spec.get("options") or []]
                 choices = [(opt, opt) for opt in options]
                 initial_val = str(default) if default is not None and str(default) in options else ""
                 if not required or not initial_val:
                     choices.insert(0, ("", "—"))
-                self.fields[field_name] = forms.ChoiceField(
-                    label=yaml_name,
-                    required=required,
-                    choices=choices,
-                    initial=initial_val,
-                    help_text=description,
-                )
-            elif input_type == "environment":
-                choices = [(env, env) for env in env_list]
-                initial_val = str(default) if default is not None and str(default) in env_list else ""
-                if not required or not initial_val:
-                    choices.insert(0, ("", "—"))
-                self.fields[field_name] = forms.ChoiceField(
-                    label=yaml_name,
-                    required=required,
-                    choices=choices,
-                    initial=initial_val,
-                    help_text=description,
-                )
+                field = forms.ChoiceField(required=required, choices=choices, initial=initial_val)
             else:
-                self.fields[field_name] = forms.CharField(
-                    label=yaml_name,
+                field = forms.CharField(
                     required=required,
                     initial="" if default is None else str(default),
-                    help_text=description,
+                    validators=[_validate_number] if input_type == "number" else [],
+                    widget=forms.TextInput(attrs={"inputmode": "decimal"} if input_type == "number" else {}),
                 )
+            field.label = yaml_name
+            field.help_text = description
+            self.fields[field_name] = field
 
     def input_fields(self) -> list[tuple[BoundField, bool]]:
         """Return (bound_field, is_boolean) pairs in workflow definition order."""
-        return [(self[field_name], input_type == "boolean") for field_name, _, input_type in self._input_map]
+        return [(self[field_name], input_type == "boolean") for field_name, _, input_type, _ in self._input_map]
 
     def dispatch_payload(self) -> tuple[str, dict[str, str]]:
         """Return (ref, inputs) formatted for GitHub's workflow dispatch API."""
         ref = str(self.cleaned_data.get("ref") or "").strip() or self._default_branch
         inputs: dict[str, str] = {}
-        for field_name, yaml_name, input_type in self._input_map:
+        for field_name, yaml_name, input_type, default in self._input_map:
             value = self.cleaned_data.get(field_name)
             if input_type == "boolean":
-                inputs[yaml_name] = "true" if value else "false"
+                # Left at its default, it's left out, as another ref's copy of the workflow may not have it.
+                if bool(value) != bool(default):
+                    inputs[yaml_name] = "true" if value else "false"
             elif value is not None and str(value) != "":
                 inputs[yaml_name] = str(value)
         return ref, inputs

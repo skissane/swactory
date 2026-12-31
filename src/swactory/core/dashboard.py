@@ -559,7 +559,7 @@ def build_portfolio_rows(
         commit_sha_short = snapshot.latest_commit_sha[:7] if snapshot is not None else ""
         counts = job_counts.get(key, JobCounts())
         github_url = f"https://github.com/{key}"
-        workflow_count = len(snapshot.workflows) if snapshot is not None and snapshot.fetched_at is not None else None
+        workflow_count = len(snapshot.workflows) if snapshot is not None and snapshot.workflows is not None else None
         rows.append(
             RepositoryRow(
                 name=key,

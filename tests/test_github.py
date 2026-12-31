@@ -556,3 +556,12 @@ def test_dispatch_workflow(fake: FakeGitHub) -> None:
     )
     with pytest.raises(github.AccessError, match="Resource not accessible by personal access token"):
         github.dispatch_workflow("owner/repo", 42, ref="main")
+
+
+def test_workflow_calls_when_github_is_unreachable(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "a-token"
+    monkeypatch.setattr(github, "API_URL", "http://127.0.0.1:1")
+    with pytest.raises(github.AccessError, match="GitHub can't be reached:"):
+        github.get_conditional("repos/owner/repo/actions/workflows")
+    with pytest.raises(github.AccessError, match="GitHub can't be reached:"):
+        github.dispatch_workflow("owner/repo", 42, ref="main")

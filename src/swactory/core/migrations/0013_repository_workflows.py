@@ -25,6 +25,6 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="repositorysnapshot",
             name="workflows",
-            field=models.JSONField(blank=True, default=list),
+            field=models.JSONField(blank=True, default=None, null=True),
         ),
     ]

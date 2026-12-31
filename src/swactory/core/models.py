@@ -364,7 +364,8 @@ class RepositorySnapshot(models.Model):
 
     open_prs = models.PositiveIntegerField(null=True, blank=True)
     open_issues = models.PositiveIntegerField(null=True, blank=True)
-    workflows = models.JSONField(default=list, blank=True)
+    # None until a refresh reads them, so a snapshot from before they were read doesn't claim there are none.
+    workflows = models.JSONField(null=True, blank=True, default=None)
 
     has_repoutils = models.BooleanField(default=False)
     repoutils_version = models.CharField(max_length=100, blank=True, default="")

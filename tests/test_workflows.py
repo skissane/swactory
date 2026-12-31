@@ -323,6 +323,7 @@ def test_dashboard_and_workflows_disclosure_view(
     assert "Run workflow" not in user_html
 
 
+@pytest.mark.django_db(transaction=True)
 def test_workflow_dispatch_permissions_and_form_flow(
     admin_client: Client, client: Client, user: Any, monkeypatch: pytest.MonkeyPatch, settings: Settings
 ) -> None:
@@ -401,7 +402,11 @@ def test_workflow_dispatch_permissions_and_form_flow(
         admin_client.get(reverse("workflow_dispatch", args=[portfolio.pk, repo.pk, "missing.yml"])).status_code == 404
     )
 
-    monkeypatch.setattr(github, "list_environments", lambda r: ["production", "staging"])
+    def environments(repository: str) -> list[str]:
+        assert not connection.in_atomic_block
+        return ["production", "staging"]
+
+    monkeypatch.setattr(github, "list_environments", environments)
     page = admin_client.get(dispatch_url)
     assert page.status_code == 200
     html = page.content.decode()
@@ -420,10 +425,19 @@ def test_workflow_dispatch_permissions_and_form_flow(
     assert failed_resp.status_code == 200
     assert "Resource not accessible" in failed_resp.content.decode()
 
-    # Successful dispatch posts to GitHub outside a transaction, invalidates cache fetched_at, and redirects.
+    # A number input that isn't a number is refused before GitHub is asked.
+    bad_number = admin_client.post(
+        dispatch_url,
+        {"ref": "", "input_0": "v2", "input_1": "five", "input_3": "rolling", "input_4": "production"},
+    )
+    assert bad_number.status_code == 200
+    assert "Enter a number." in bad_number.content.decode()
+
+    # Successful dispatch posts to GitHub outside a transaction, makes the cache stale, and redirects.
     dispatched: list[tuple[str, int | str, str, dict[str, str] | None]] = []
 
     def succeed(repository: str, wf_id: int | str, *, ref: str, inputs: dict[str, str] | None = None) -> str:
+        assert not connection.in_atomic_block
         dispatched.append((repository, wf_id, ref, inputs))
         return "https://github.com/owner/repo/actions/runs/12345"
 
@@ -434,7 +448,6 @@ def test_workflow_dispatch_permissions_and_form_flow(
             "ref": "release",
             "input_0": "v2",
             "input_1": "5",
-            "input_2": "on",
             "input_3": "rolling",
             "input_4": "production",
         },
@@ -446,10 +459,18 @@ def test_workflow_dispatch_permissions_and_form_flow(
             "owner/repo",
             77,
             "release",
-            {"ref": "v2", "count": "5", "dry_run": "true", "mode": "rolling", "env": "production"},
+            {"ref": "v2", "count": "5", "dry_run": "false", "mode": "rolling", "env": "production"},
         )
     ]
-    assert RepositoryWorkflows.objects.get(pk="owner/repo").fetched_at is None
+    cache = RepositoryWorkflows.objects.get(pk="owner/repo")
+    assert cache.fetched_at is not None and cache.fetched_at < timezone.now() - TTL
+
+    # A boolean left at its default is left out, as another ref's copy of the workflow may not have it.
+    admin_client.post(
+        dispatch_url,
+        {"ref": "", "input_0": "v2", "input_1": "", "input_2": "on", "input_3": "rolling", "input_4": "production"},
+    )
+    assert dispatched[-1] == ("owner/repo", 77, "main", {"ref": "v2", "mode": "rolling", "env": "production"})
 
 
 def test_load_handles_not_found_and_no_token_and_empty_snapshot(
@@ -522,3 +543,211 @@ def test_workflow_dispatch_environment_error_and_missing_token(
     monkeypatch.setattr(github, "list_environments", lambda r: (_ for _ in ()).throw(github.AccessError("env denied")))
     err_resp = admin_client.get(dispatch_url)
     assert "env denied" in err_resp.content.decode()
+
+
+def test_parse_tree_only_takes_scalars_from_inputs() -> None:
+    # An alias to a list nested by anchors would be exponentially long as text.
+    yaml_text = """
+on:
+  workflow_dispatch:
+    inputs:
+      deep:
+        description: &a [x, x]
+        default: [*a, *a]
+      flag:
+        type: boolean
+        default: "True"
+      plain:
+      pick:
+        type: choice
+        options: [one, [two], ~, 3]
+      unknown:
+        type: secret
+        required: "yes"
+      7: {}
+"""
+    inputs = {
+        inp["name"]: inp for inp in workflows.parse_tree({"entries": [_blob_entry("go.yml", yaml_text)]})[0]["inputs"]
+    }
+    assert inputs["deep"]["description"] == "" and inputs["deep"]["default"] is None
+    assert inputs["flag"]["default"] is True
+    assert inputs["plain"] == {
+        "name": "plain",
+        "description": "",
+        "required": False,
+        "default": None,
+        "type": "string",
+        "options": [],
+    }
+    assert inputs["pick"]["options"] == ["one", "3"]
+    assert inputs["unknown"]["type"] == "string" and inputs["unknown"]["required"] is False
+    assert list(inputs) == ["deep", "flag", "plain", "pick", "unknown"]
+
+
+def test_parse_tree_skips_what_isnt_a_workflow() -> None:
+    entries = [
+        _blob_entry("sub", None, entry_type="tree"),
+        _blob_entry("README.md", "on: schedule"),
+        {"name": "binary.yml", "type": "blob", "object": None},
+        _blob_entry("big.yml", "on: schedule", truncated=True),
+        _blob_entry("null.yml", None),
+        _blob_entry("broken.yml", "on: [unclosed"),
+        _blob_entry("list.yml", "- on"),
+        _blob_entry("no-on.yml", "name: x"),
+        _blob_entry("weird-on.yml", "on: 3"),
+        _blob_entry("push.yml", "on: push"),
+        _blob_entry("cron.yml", "on: schedule"),
+        "not an entry",
+    ]
+    assert [wf["file"] for wf in workflows.parse_tree({"entries": entries})] == ["cron.yml"]
+    assert workflows.parse_tree(None) == []
+    assert workflows.parse_tree({"entries": None}) == []
+
+
+def _run(status: str, conclusion: str | None, idx: int) -> dict[str, Any]:
+    return {
+        "event": "schedule",
+        "head_branch": "main",
+        "status": status,
+        "conclusion": conclusion,
+        "html_url": f"https://github.com/owner/repo/actions/runs/{idx}",
+    }
+
+
+@pytest.mark.parametrize(
+    ("status", "conclusion", "bucket", "label"),
+    [
+        ("completed", "success", "passed", "Success"),
+        ("completed", "timed_out", "failed", "Timed out"),
+        ("completed", "cancelled", "neutral", "Cancelled"),
+        ("queued", None, "pending", "Queued"),
+        ("mystery", None, "neutral", "Mystery"),
+    ],
+)
+def test_the_latest_run_and_its_bucket(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings, status: str, conclusion: str | None, bucket: str, label: str
+) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    portfolio = Portfolio.objects.create(name="Shop")
+    repo = PortfolioRepository.objects.create(portfolio=portfolio, name="owner/repo")
+    snapshot = _make_snapshot(wf_list=[{"file": "deploy.yml", "name": "Deploy", "has_dispatch": False}])
+    runs = [_run(status, conclusion, 1), _run("waiting", None, 2), _run("completed", "skipped", 3), _run("", None, 4)]
+
+    def fake_get(path: str, *, etag: str = "") -> github.ConditionalResponse:
+        data = {"workflows": []} if path.endswith("per_page=100") and "/runs" not in path else {"workflow_runs": runs}
+        return github.ConditionalResponse(not_modified=False, etag="", data=data)
+
+    monkeypatch.setattr(github, "get_conditional", fake_get)
+    cache = workflows.load("owner/repo", snapshot)
+    [entry] = workflows.build_entries("owner/repo", snapshot, cache, portfolio_id=portfolio.pk, repository_id=repo.pk)
+    assert entry.latest is not None and (entry.latest.bucket, entry.latest.label) == (bucket, label)
+    assert entry.state_label == "" and entry.dispatch_url == ""
+    buckets = {count.label: count.bucket for count in entry.counts}
+    assert buckets.items() >= {"Waiting": "pending", "Skipped": "neutral", "Unknown": "neutral"}.items()
+
+
+def test_build_entries_trusts_only_known_buckets_and_shows_unknown_states() -> None:
+    snapshot = _make_snapshot()
+    latest = {"label": "Odd", "bucket": "x onclick", "url": "", "created_at": "", "event": "schedule"}
+    cache = RepositoryWorkflows.objects.create(
+        repository="owner/repo",
+        fetched_at=timezone.now(),
+        workflows_meta={".github/workflows/deploy.yml": {"id": 1, "state": "frozen", "name": "Deploy"}},
+        runs={"deploy.yml": {"etag": "", "branch": "main", "latest": latest, "counts": {"zzz": 1}, "total": 1}},
+    )
+    deploy, pr_fixes = workflows.build_entries("owner/repo", snapshot, cache, portfolio_id=1, repository_id=1)
+    assert deploy.latest is not None and deploy.latest.bucket == "neutral"
+    assert (deploy.state_label, deploy.state_badge) == ("Frozen", "badge-archived")
+    assert [(count.label, count.count) for count in deploy.counts] == [("Zzz", 1)]
+    assert pr_fixes.latest is None and pr_fixes.counts == [] and pr_fixes.total_runs == 0
+    assert workflows.build_entries("owner/repo", None, cache, portfolio_id=1, repository_id=1) == []
+
+
+def test_load_gives_way_to_a_refresh_that_claimed_the_cache(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    snapshot = _make_snapshot()
+    claimed = timezone.now() - timedelta(minutes=5)
+    RepositoryWorkflows.objects.create(repository="owner/repo", attempted_at=claimed)
+    # Another request claims the cache between this one reading it and claiming it.
+    stale = RepositoryWorkflows(repository="owner/repo")
+    monkeypatch.setattr(RepositoryWorkflows.objects, "get_or_create", lambda **kwargs: (stale, False))
+    monkeypatch.setattr(github, "get_conditional", lambda *a, **kw: pytest.fail("should not call GitHub"))
+    assert workflows.load("owner/repo", snapshot).attempted_at == claimed
+
+
+def test_load_records_an_incomplete_answer(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    snapshot = _make_snapshot(wf_list=[{"name": "No file"}])
+    monkeypatch.setattr(
+        github, "get_conditional", lambda *a, **kw: github.ConditionalResponse(not_modified=False, etag="", data={})
+    )
+    assert workflows.load("owner/repo", snapshot).error == "Incomplete response from GitHub."
+    assert workflows.load("owner/bad name", _make_snapshot(repo="owner/bad name")).error == "Invalid repository name."
+
+
+def test_invalidate_keeps_cached_workflows_on_show() -> None:
+    RepositoryWorkflows.objects.create(
+        repository="owner/repo", fetched_at=timezone.now(), attempted_at=timezone.now(), error="rate limited"
+    )
+    workflows.invalidate("Owner/Repo")
+    cache = RepositoryWorkflows.objects.get()
+    assert cache.fetched_at is not None and cache.fetched_at < timezone.now() - TTL
+    assert (cache.error, cache.attempted_at) == ("", None)
+
+
+def test_dispatch_form_with_optional_inputs_and_no_environments(
+    admin_client: Client, monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    portfolio = Portfolio.objects.create(name="Shop")
+    repo = PortfolioRepository.objects.create(portfolio=portfolio, name="owner/repo")
+    pick = {"name": "pick", "description": "", "required": False, "default": None, "type": "choice"}
+    note = {"name": "note", "description": "", "required": False, "default": None, "type": "string"}
+    _make_snapshot(
+        wf_list=[{"file": "go.yml", "name": "Go", "has_dispatch": True, "inputs": [pick | {"options": ["a"]}, note]}]
+    )
+    monkeypatch.setattr(github, "list_environments", lambda r: pytest.fail("no environment input"))
+    dispatched: list[dict[str, str] | None] = []
+
+    def succeed(repository: str, wf_id: int | str, *, ref: str, inputs: dict[str, str] | None = None) -> str:
+        dispatched.append(inputs)
+        return ""
+
+    monkeypatch.setattr(github, "dispatch_workflow", succeed)
+    url = reverse("workflow_dispatch", args=[portfolio.pk, repo.pk, "go.yml"])
+    assert '<option value="" selected>—</option>' in admin_client.get(url).content.decode()
+    answer = admin_client.post(url, {"ref": "", "input_0": "", "input_1": ""})
+    assert answer["Location"] == "https://github.com/owner/repo/actions/workflows/go.yml"
+    assert dispatched == [{}]
+
+
+def test_the_count_before_a_refresh_reads_the_workflows(admin_client: Client) -> None:
+    portfolio = Portfolio.objects.create(name="Shop")
+    PortfolioRepository.objects.create(portfolio=portfolio, name="owner/repo")
+    RepositorySnapshot.objects.create(repository="owner/repo", default_branch="main", fetched_at=timezone.now())
+    dash = admin_client.get(reverse("portfolio_dashboard", args=[portfolio.pk])).content.decode()
+    assert '<a class="muted" href="https://github.com/owner/repo/actions">—</a>' in dash
+    assert "workflows in owner/repo" not in dash
+
+
+def test_odd_answers_and_definitions(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    odd = "on:\n  workflow_dispatch:\n    inputs: [x]\n"
+    numeric = "on:\n  workflow_dispatch:\n    inputs:\n      flag: {type: boolean, default: 1}\n"
+    parsed = workflows.parse_tree({"entries": [_blob_entry("a.yml", odd), _blob_entry("b.yml", numeric)]})
+    assert [wf["inputs"] for wf in parsed] == [[], [{**parsed[1]["inputs"][0], "default": False}]]
+
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    snapshot = _make_snapshot()
+
+    def fake_get(path: str, *, etag: str = "") -> github.ConditionalResponse:
+        if "/runs" in path:
+            return github.ConditionalResponse(not_modified=False, etag="", data={"workflow_runs": None})
+        workflow_list = ["x", {"id": "11", "path": ".github/workflows/deploy.yml"}, {"id": 12, "path": None}]
+        return github.ConditionalResponse(not_modified=False, etag="", data={"workflows": workflow_list})
+
+    monkeypatch.setattr(github, "get_conditional", fake_get)
+    cache = workflows.load("owner/repo", snapshot)
+    assert cache.workflows_meta == {}
+    assert cache.runs["deploy.yml"]["latest"] is None
