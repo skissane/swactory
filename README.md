@@ -38,6 +38,13 @@ A portfolio is a named collection of related GitHub repositories, which can belo
 Any worker can run jobs for the repositories in any portfolio, and nobody can submit a job for another repository.
 Only staff can change portfolios.
 
+On a portfolio dashboard, expand **Open PRs and issues** under a repository to see the 20 most recently updated open items of each kind.
+Use **Load more** to see older items.
+Swactory fetches these lists on demand and shares them across portfolios for the dashboard cache lifetime, independently of **Refresh now**.
+If GitHub is unavailable, Swactory keeps the last results and waits a minute before retrying on request.
+Choose **Plan issue**, **Implement issue** or **Review PR** to open an editable New Job form.
+The job is queued only when you submit the form.
+
 The controller asks GitHub whether a repository exists before adding it to a portfolio.
 For that it needs a token.
 Staff can sign it in to GitHub on its GitHub page, if `SWACTORY_GITHUB_CLIENT_ID` names an OAuth App that has device flow, as [the deployment guide](docs/deployment.md#github) describes.

@@ -7,9 +7,9 @@ from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST, require_safe
 
-from swactory.core import dashboard, github
+from swactory.core import dashboard, github, open_items
 from swactory.core.forms import DashboardSettingsForm
-from swactory.core.models import DashboardSettings, Portfolio, RepositorySnapshot
+from swactory.core.models import DashboardSettings, Portfolio, PortfolioRepository, RepositorySnapshot
 from swactory.core.views import check_staff
 
 
@@ -24,7 +24,7 @@ def _dashboard_context(
     rows, last_refreshed = dashboard.build_portfolio_rows(repo_names, snapshots, job_counts)
     return {
         "portfolio": portfolio,
-        "rows": rows,
+        "rows": list(zip(rows, portfolio.repositories.all(), strict=True)),
         "last_refreshed": last_refreshed,
         "job_history_days": settings_obj.job_history_days,
     }
@@ -72,3 +72,21 @@ def dashboard_settings(request: HttpRequest) -> HttpResponse:
         messages.success(request, "Dashboard settings saved.")
         return redirect("dashboard_settings")
     return render(request, "core/dashboard_settings.html", {"form": form})
+
+
+@require_POST
+def repository_open_items(request: HttpRequest, portfolio_id: int, repository_id: int) -> HttpResponse:
+    """Expand a portfolio member or request one more page from its cache."""
+    repository = get_object_or_404(PortfolioRepository, portfolio_id=portfolio_id, pk=repository_id)
+    section = request.POST.get("section", "")
+    if section and section not in open_items.SECTIONS:
+        return HttpResponse(status=400)
+    cache = open_items.load(repository.name, section, request.POST.get("version", ""))
+    return render(
+        request,
+        "core/_repository_open_items.html",
+        {
+            "cache": cache,
+            "sections": open_items.sections(cache) if cache.fetched_at else [],
+        },
+    )

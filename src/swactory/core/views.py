@@ -16,6 +16,7 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST, require_safe
 
+from swactory import protocol
 from swactory.core import cf_access, github, jobs
 from swactory.core.forms import JobForm, PortfolioForm
 from swactory.core.models import GitHubLogin, Job, LogLine, Portfolio, Worker
@@ -90,10 +91,29 @@ def index(request: HttpRequest) -> HttpResponse:
     )
 
 
+def _job_initial(request: HttpRequest) -> dict[str, str]:
+    """Ignore malformed shortcuts and commands for the wrong kind of target."""
+    command = request.GET.get("command", "")
+    if command and command not in Job.Command.values:
+        return {}
+    initial = {"command": command} if command else {}
+    if "url" in request.GET:
+        target = protocol.parse_target(request.GET["url"])
+        if not target or (command and target.is_pull != (command == Job.Command.REVIEW_PR)):
+            return {}
+        initial["url"] = target.url
+    return initial
+
+
 def new_job(request: HttpRequest) -> HttpResponse:
     """The form that submits a job."""
     can_choose_repoutils_version = isinstance(request.user, User) and request.user.is_staff
-    form = JobForm(request.POST or None, can_choose_repoutils_version=can_choose_repoutils_version, label_suffix="")
+    form = JobForm(
+        request.POST if request.method == "POST" else None,
+        initial=_job_initial(request) if request.method == "GET" else None,
+        can_choose_repoutils_version=can_choose_repoutils_version,
+        label_suffix="",
+    )
     if request.method == "POST":
         # LoginRequiredMiddleware lets nobody else through.
         assert isinstance(request.user, User)

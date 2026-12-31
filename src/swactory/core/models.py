@@ -448,3 +448,14 @@ class DashboardSettings(models.Model):
     @override
     def __str__(self) -> str:
         return "Dashboard settings"
+
+
+class RepositoryOpenItems(models.Model):
+    """Open item pages shared across portfolios, refreshed independently of counts."""
+
+    repository = models.CharField(max_length=200, primary_key=True)
+    pages = models.JSONField(default=dict)
+    fetched_at = models.DateTimeField(null=True)
+    refreshing_since = models.DateTimeField(null=True)
+    attempted_at = models.DateTimeField(null=True)
+    error = models.TextField(blank=True)

@@ -25,6 +25,11 @@ urlpatterns: list[URLPattern | URLResolver] = [
         dashboard_views.portfolio_dashboard_refresh,
         name="portfolio_dashboard_refresh",
     ),
+    path(
+        "portfolios/<int:portfolio_id>/repositories/<int:repository_id>/open-items/",
+        dashboard_views.repository_open_items,
+        name="repository_open_items",
+    ),
     path("portfolios/<int:portfolio_id>/delete/", views.delete_portfolio, name="delete_portfolio"),
     path("github/", views.github_token, name="github_token"),
     path("github/sign-in/", views.github_sign_in, name="github_sign_in"),

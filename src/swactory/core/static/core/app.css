@@ -194,3 +194,11 @@ button:disabled { opacity: .6; cursor: wait; }
 .job-counts { display: flex; flex-wrap: wrap; gap: .35rem .6rem; align-items: center; font-size: .9rem; }
 .job-count { font-weight: 600; text-decoration: none; }
 .job-count:hover { text-decoration: underline; }
+
+.dashboard-table tr:has(.open-items) { border-top: 0; }
+.open-items { padding-top: 0; white-space: normal; }
+.open-items summary { cursor: pointer; color: var(--muted); }
+.item-pages { width: min(100%, calc(100vw - 5rem)); overflow-wrap: anywhere; }
+.open-item { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; padding: .6rem 0; border-top: 1px solid var(--line); }
+.open-item > div:first-child { flex: 1 1 22rem; min-width: 0; }
+.open-item .badge { border: 1px solid var(--line); }

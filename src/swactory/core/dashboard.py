@@ -67,7 +67,7 @@ def _normalize(repositories: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(name.strip().lower() for name in repositories if name.strip()))
 
 
-def _split_repository(repository: str) -> tuple[str, str] | None:
+def split_repository(repository: str) -> tuple[str, str] | None:
     """Split a normalized repository name into (owner, name), or None if malformed."""
     match = _REPOSITORY_RE.fullmatch(repository)
     if match is None:
@@ -359,7 +359,7 @@ def _refresh_chunk(chunk: list[str], *, force: bool, ttl: timedelta, error: str 
         errors: dict[str, str] = {}
         valid: list[tuple[str, str, str]] = []
         for repo in claimed:
-            parts = _split_repository(repo)
+            parts = split_repository(repo)
             if error is not None:
                 errors[repo] = error
             elif parts is None:

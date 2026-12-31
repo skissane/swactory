@@ -1,4 +1,4 @@
-// Shows times in the browser's time zone, and keeps a log scrolled to its end.
+// Shows times in the browser's time zone, keeps a log scrolled to its end, and loads dashboard disclosures.
 (() => {
   "use strict";
 
@@ -38,6 +38,46 @@
 
   showLocalTimes(document);
   follow();
+
+  // A dashboard disclosure loads its items when it's first opened, and again if that load failed.
+  // toggle doesn't bubble, so it's caught on its way down.
+  document.addEventListener(
+    "toggle",
+    (event) => {
+      const details = event.target;
+      if (details instanceof HTMLDetailsElement && details.open && details.dataset.openItems === "unloaded") {
+        htmx.trigger(details, "open-items");
+      }
+    },
+    true,
+  );
+
+  function isDisclosure(element) {
+    return element instanceof HTMLDetailsElement && Boolean(element.dataset.openItems);
+  }
+
+  document.addEventListener("htmx:beforeRequest", (event) => {
+    if (isDisclosure(event.detail.elt)) {
+      event.detail.elt.dataset.openItems = "loading";
+    }
+  });
+
+  document.addEventListener("htmx:afterRequest", (event) => {
+    const details = event.detail.elt;
+    if (!isDisclosure(details)) {
+      return;
+    }
+    details.dataset.openItems = event.detail.successful ? "loaded" : "unloaded";
+    const pages = details.querySelector(".item-pages");
+    pages?.querySelector(".load-error")?.remove();
+    if (!event.detail.successful) {
+      const message = document.createElement("p");
+      message.setAttribute("role", "alert");
+      message.className = "repo-error load-error";
+      message.textContent = "Couldn't load the items. Close and reopen this to try again.";
+      pages?.prepend(message);
+    }
+  });
 
   const source = document.getElementById("id_repoutils_source");
   const ref = document.getElementById("id_repoutils_ref");

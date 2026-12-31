@@ -9,7 +9,7 @@ from django.utils import timezone
 from pytest_django import DjangoAssertNumQueries, Settings
 
 from swactory.core import dashboard, github, jobs
-from swactory.core.models import Job, Portfolio, RepositorySnapshot, Worker
+from swactory.core.models import Job, Portfolio, RepositoryOpenItems, RepositorySnapshot, Worker
 
 pytestmark = pytest.mark.django_db
 
@@ -387,3 +387,72 @@ def test_unknown_check_bucket_is_neutral(admin_client: Client) -> None:
     html = admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
     assert 'class="check-item check-neutral"' in html
     assert "onclick" not in html
+
+
+def test_open_items_fragment(admin_client: Client, monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "test"
+    portfolio = _make_portfolio(repos=["owner/repo"])
+    repo = portfolio.repositories.get()
+    url = f"/portfolios/{portfolio.pk}/repositories/{repo.pk}/open-items/"
+    assert url in admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
+    assert Client().post(url).status_code == 302
+    assert admin_client.get(url).status_code == 405
+    assert admin_client.post(url, {"section": "other"}).status_code == 400
+    assert admin_client.post(f"/portfolios/999/repositories/{repo.pk}/open-items/").status_code == 404
+    csrf_client = Client(enforce_csrf_checks=True)
+    csrf_client.cookies = admin_client.cookies
+    assert csrf_client.post(url).status_code == 403
+
+    item = {"number": 4, "title": "<script>", "labels": {"nodes": [{"name": "<b>"}]}, "updatedAt": "today"}
+    pull = {
+        **item,
+        "number": 5,
+        "isDraft": True,
+        "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]},
+    }
+    data = {
+        "pullRequests": {"nodes": [pull], "totalCount": 1, "pageInfo": {"hasNextPage": False}},
+        "issues": {"nodes": [item], "totalCount": 21, "pageInfo": {"hasNextPage": True, "endCursor": "next"}},
+    }
+    monkeypatch.setattr(github, "graphql", lambda *args: {"data": {"repository": data}})
+    html = admin_client.post(url).content.decode()
+    assert "Draft" in html and "Success" in html
+    assert "#4 &lt;script&gt;" in html and "&lt;b&gt;" in html
+    assert "Showing 1 of 21" in html
+    for command, path in [("review-pr", "pull/5"), ("plan-issue", "issues/4"), ("implement-issue", "issues/4")]:
+        assert f'href="https://github.com/owner/repo/{path}"' in html
+        assert (
+            f"/jobs/new/?command={command}&amp;url=https%3A%2F%2Fgithub.com%2Fowner%2Frepo%2F{path.replace('/', '%2F')}"
+            in html
+        )
+    assert not Job.objects.exists()
+
+    # A failed next page keeps the pages already shown, and its button retries it.
+    version = RepositoryOpenItems.objects.get().pages["issues"]["version"]
+    monkeypatch.setattr(github, "graphql", lambda *args: {"errors": [{"message": "<limited>"}]})
+    failed = admin_client.post(url, {"section": "issues", "version": version}).content.decode()
+    assert "&lt;limited&gt;" in failed and "#4 &lt;script&gt;" in failed and "Load more open issues" in failed
+    assert "Reload items" not in failed
+
+
+def test_shared_empty_items_and_stale_warning(
+    admin_client: Client, monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    def endpoint(portfolio: Portfolio) -> str:
+        return f"/portfolios/{portfolio.pk}/repositories/{portfolio.repositories.get().pk}/open-items/"
+
+    first = endpoint(_make_portfolio(repos=["owner/repo"]))
+    second = endpoint(_make_portfolio("Other", ["owner/repo"]))
+    assert "GitHub access is not configured" in admin_client.post(first).content.decode()
+    settings.SWACTORY_GITHUB_TOKEN = "test"
+    RepositoryOpenItems.objects.update(attempted_at=timezone.now() - timedelta(minutes=2))
+    empty = {"totalCount": 0, "pageInfo": {"hasNextPage": False}, "nodes": []}
+    data = {"repository": {"pullRequests": empty, "issues": empty}}
+    monkeypatch.setattr(github, "graphql", lambda *args: {"data": data})
+    html = admin_client.post(first).content.decode()
+    assert "No open pull requests." in html and "No open issues." in html
+    monkeypatch.setattr(github, "graphql", lambda *args: {"errors": [{"message": "<limited>"}]})
+    assert admin_client.post(second).content.decode() == html
+    RepositoryOpenItems.objects.update(fetched_at=timezone.now() - timedelta(days=1))
+    stale = admin_client.post(second).content.decode()
+    assert "&lt;limited&gt;" in stale and "Showing cached results" in stale and "No open issues." in stale

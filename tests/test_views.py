@@ -418,3 +418,22 @@ def test_job_status_displays_repoutils_versions(client: Client, worker: Worker) 
 
     specific = submit(repoutils_source="version", repoutils_ref="0.6.0")
     assert "0.6.0" in page(client, f"/jobs/{specific.pk}/")
+
+
+@pytest.mark.parametrize("command", Job.Command.values)
+def test_job_shortcut(client: Client, command: str) -> None:
+    url = ISSUE.replace("/issues/", "/pull/") if command == Job.Command.REVIEW_PR else ISSUE
+    response = client.get("/jobs/new/", {"command": command, "url": url, "repoutils_source": "main"})
+    form = response.context["form"]
+    assert form["command"].value() == command
+    assert form["url"].value() == url
+    assert "repoutils_source" not in form.fields
+    assert not Job.objects.exists()
+    client.post("/jobs/new/?command=bad&url=bad", {"url": url, "command": command, "harness": "codex"})
+    assert Job.objects.get().url == url
+
+
+@pytest.mark.parametrize("command,url", [("review-pr", ISSUE), ("bad", ISSUE), ("plan-issue", "https://example.org")])
+def test_invalid_job_shortcut(client: Client, command: str, url: str) -> None:
+    defaults = client.get("/jobs/new/").context["form"].initial
+    assert client.get("/jobs/new/", {"command": command, "url": url}).context["form"].initial == defaults
