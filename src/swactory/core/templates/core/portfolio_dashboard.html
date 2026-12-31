@@ -28,6 +28,7 @@
                 </form>
             {% endif %}
             {% if user.is_staff %}
+                <a class="button" href="{% url 'dashboard_settings' %}">Dashboard settings</a>
                 <a class="button" href="{% url 'edit_portfolio' portfolio.pk %}">Edit</a>
             {% endif %}
         </div>

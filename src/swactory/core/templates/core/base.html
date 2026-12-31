@@ -38,7 +38,7 @@
                         <a href="{% url 'index' %}"
                            {% if name == "index" %}aria-current="page"{% endif %}>Jobs</a>
                         <a href="{% url 'portfolios' %}"
-                           {% if name == "portfolios" or name == "portfolio_dashboard" or name == "edit_portfolio" or name == "new_portfolio" %}aria-current="page"{% endif %}>Portfolios</a>
+                           {% if name == "portfolios" or name == "portfolio_dashboard" or name == "edit_portfolio" or name == "new_portfolio" or name == "dashboard_settings" %}aria-current="page"{% endif %}>Portfolios</a>
                         <a href="{% url 'workers' %}"
                            {% if name == "workers" %}aria-current="page"{% endif %}>Workers</a>
                         <a href="{% url 'api-1.0.0:openapi-view' %}">API</a>

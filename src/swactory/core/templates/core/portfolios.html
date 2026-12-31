@@ -3,7 +3,12 @@
 {% block content %}
     <div class="title">
         <h1>Portfolios</h1>
-        {% if user.is_staff %}<a class="button primary" href="{% url 'new_portfolio' %}">New portfolio</a>{% endif %}
+        {% if user.is_staff %}
+            <div class="dashboard-actions">
+                <a class="button" href="{% url 'dashboard_settings' %}">Dashboard settings</a>
+                <a class="button primary" href="{% url 'new_portfolio' %}">New portfolio</a>
+            </div>
+        {% endif %}
     </div>
     <p class="muted">Workers run jobs for the repositories in these portfolios, and for no others.</p>
     {% for portfolio in portfolios %}

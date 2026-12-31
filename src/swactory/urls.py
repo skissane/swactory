@@ -17,6 +17,7 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path("jobs/<int:job_id>/updates/<str:status>/<int:start>/", views.job_updates, name="job_updates"),
     path("portfolios/", views.portfolios, name="portfolios"),
     path("portfolios/new/", views.edit_portfolio, name="new_portfolio"),
+    path("portfolios/settings/", dashboard_views.dashboard_settings, name="dashboard_settings"),
     path("portfolios/<int:portfolio_id>/", dashboard_views.portfolio_dashboard, name="portfolio_dashboard"),
     path("portfolios/<int:portfolio_id>/edit/", views.edit_portfolio, name="edit_portfolio"),
     path(

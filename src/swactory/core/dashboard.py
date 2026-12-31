@@ -19,8 +19,6 @@ from swactory.core.models import CheckCounts, Job, RepositorySnapshot
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TTL = timedelta(minutes=15)
-DEFAULT_JOB_WINDOW = timedelta(days=7)
 BATCH_SIZE = 12
 REFRESH_LOCK_TIMEOUT = timedelta(seconds=60)
 
@@ -85,7 +83,7 @@ def get_snapshots(repositories: Iterable[str]) -> dict[str, RepositorySnapshot]:
     return RepositorySnapshot.objects.in_bulk(normalized, field_name="repository")
 
 
-def stale_repositories(repositories: Iterable[str], *, ttl: timedelta = DEFAULT_TTL) -> list[str]:
+def stale_repositories(repositories: Iterable[str], *, ttl: timedelta) -> list[str]:
     """Return normalized repository names whose snapshots are missing or older than ttl."""
     normalized = _normalize(repositories)
     if not normalized:
@@ -94,7 +92,7 @@ def stale_repositories(repositories: Iterable[str], *, ttl: timedelta = DEFAULT_
     return [repo for repo in normalized if repo not in snapshots or snapshots[repo].is_stale(ttl)]
 
 
-def has_stale_snapshots(repositories: Iterable[str], *, ttl: timedelta = DEFAULT_TTL) -> bool:
+def has_stale_snapshots(repositories: Iterable[str], *, ttl: timedelta) -> bool:
     """Return whether any requested repository has a missing or stale snapshot."""
     return bool(stale_repositories(repositories, ttl=ttl))
 
@@ -382,7 +380,7 @@ def _refresh_chunk(chunk: list[str], *, force: bool, ttl: timedelta, error: str 
 
 
 def refresh_snapshots(
-    repositories: Iterable[str], *, force: bool = False, ttl: timedelta = DEFAULT_TTL
+    repositories: Iterable[str], *, force: bool = False, ttl: timedelta
 ) -> dict[str, RepositorySnapshot]:
     """Refresh stale (or all, when force=True) repository snapshots and return the latest cache.
 
@@ -492,7 +490,7 @@ def _filtered_jobs_url(base_url: str, repository: str, *statuses: str) -> str:
     return f"{base_url}?{urlencode(params)}"
 
 
-def get_job_counts(repositories: Iterable[str], *, window: timedelta = DEFAULT_JOB_WINDOW) -> dict[str, JobCounts]:
+def get_job_counts(repositories: Iterable[str], *, window: timedelta) -> dict[str, JobCounts]:
     """Aggregate live Swactory job counts for the given repositories in a single query."""
     normalized = _normalize(repositories)
     if not normalized:

@@ -11,7 +11,7 @@ from django.db import transaction
 from django.forms import BoundField
 
 from swactory.core import github, jobs
-from swactory.core.models import Job, Portfolio, PortfolioRepository
+from swactory.core.models import DashboardSettings, Job, Portfolio, PortfolioRepository
 
 _OPTIONS = ("plan", "review")
 _REPOUTILS = ("repoutils_source", "repoutils_ref")
@@ -132,3 +132,39 @@ class PortfolioRepositoryForm(forms.ModelForm[PortfolioRepository]):
         if name in self.problems:
             raise ValidationError(self.problems[name])
         return name
+
+
+class DashboardSettingsForm(forms.ModelForm[DashboardSettings]):
+    """Configures the portfolio dashboard's cache TTL and recent job history window."""
+
+    class Meta:
+        model = DashboardSettings
+        fields = ["cache_ttl_minutes", "job_history_days"]
+        widgets = {
+            "cache_ttl_minutes": forms.NumberInput(
+                attrs={
+                    "min": DashboardSettings.MIN_CACHE_TTL_MINUTES,
+                    "max": DashboardSettings.MAX_CACHE_TTL_MINUTES,
+                }
+            ),
+            "job_history_days": forms.NumberInput(
+                attrs={
+                    "min": DashboardSettings.MIN_JOB_HISTORY_DAYS,
+                    "max": DashboardSettings.MAX_JOB_HISTORY_DAYS,
+                }
+            ),
+        }
+
+    @override
+    def save(self, commit: bool = True) -> DashboardSettings:
+        """Save the one row with update_or_create, so that two first saves at once don't collide."""
+        instance = super().save(commit=False)
+        if commit:
+            self.instance, _ = DashboardSettings.objects.update_or_create(
+                pk=1,
+                defaults={
+                    "cache_ttl_minutes": instance.cache_ttl_minutes,
+                    "job_history_days": instance.job_history_days,
+                },
+            )
+        return self.instance

@@ -245,14 +245,14 @@ def test_live_job_counts_window_expire_leases_and_links(
     # 1 queued
     submit(8)
 
-    counts = dashboard.get_job_counts(["owner/website", "owner/idle"])
+    counts = dashboard.get_job_counts(["owner/website", "owner/idle"], window=timedelta(days=7))
     assert counts["owner/website"] == dashboard.JobCounts(running=2, queued=1, lost=1, succeeded=1, failed=1)
     assert "owner/idle" not in counts
-    assert dashboard.get_job_counts([]) == {}
+    assert dashboard.get_job_counts([], window=timedelta(days=7)) == {}
 
     # Aggregate in a constant number of queries regardless of repository count (1 lease check + 1 GROUP BY SELECT).
     with django_assert_num_queries(2):
-        dashboard.get_job_counts(["owner/website", "owner/idle", "owner/third"])
+        dashboard.get_job_counts(["owner/website", "owner/idle", "owner/third"], window=timedelta(days=7))
 
     html = admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
     assert 'class="badge badge-lost"' in html

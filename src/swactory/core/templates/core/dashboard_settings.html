@@ -1,0 +1,20 @@
+{% extends "core/base.html" %}
+{% block title %}Dashboard settings - swactory{% endblock title %}
+{% block content %}
+    <div class="title">
+        <div>
+            <p class="breadcrumb">
+                <a href="{% url 'portfolios' %}">Portfolios</a>
+            </p>
+            <h1>Dashboard settings</h1>
+        </div>
+    </div>
+    {% if messages %}
+        {% for message in messages %}<p class="panel dashboard-notice" role="status">{{ message }}</p>{% endfor %}
+    {% endif %}
+    <form class="form" method="post">
+        {% csrf_token %}
+        {{ form.as_div }}
+        <button type="submit" class="primary">Save settings</button>
+    </form>
+{% endblock content %}

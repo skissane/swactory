@@ -15,6 +15,8 @@ from swactory.core.models import CheckCounts, RepositorySnapshot
 
 pytestmark = pytest.mark.django_db
 
+TTL = timedelta(minutes=15)
+
 
 def _repo_node(
     *,
@@ -103,7 +105,7 @@ def test_refresh_fetches_batches_and_persists_all_fields(monkeypatch: pytest.Mon
     monkeypatch.setattr(github, "graphql", fake_graphql)
 
     repos = [f"Owner/Repo-{i}" for i in range(dashboard.BATCH_SIZE + 3)]
-    snapshots = dashboard.refresh_snapshots(repos)
+    snapshots = dashboard.refresh_snapshots(repos, ttl=TTL)
 
     assert len(calls) == 2
     assert len(snapshots) == dashboard.BATCH_SIZE + 3
@@ -193,7 +195,7 @@ def test_check_bucketing(
     rollup = {"state": "FAILURE", "contexts": {"totalCount": 1, "nodes": [node]}}
     monkeypatch.setattr(github, "graphql", lambda q, v=None: {"data": {"r0": _repo_node(rollup=rollup)}})
 
-    snap = dashboard.refresh_snapshots(["owner/repo"])["owner/repo"]
+    snap = dashboard.refresh_snapshots(["owner/repo"], ttl=TTL)["owner/repo"]
     assert len(snap.checks) == 1
     assert snap.checks[0]["bucket"] == expected_bucket
     assert snap.checks[0]["kind"] == expected_kind
@@ -229,7 +231,7 @@ def test_unsafe_urls_are_rejected(monkeypatch: pytest.MonkeyPatch, settings: Set
         lambda q, v=None: {"data": {"r0": _repo_node(commit_url="javascript:void(0)", rollup=rollup)}},
     )
 
-    snap = dashboard.refresh_snapshots(["owner/repo"])["owner/repo"]
+    snap = dashboard.refresh_snapshots(["owner/repo"], ttl=TTL)["owner/repo"]
     assert snap.latest_commit_url == ""
     assert [entry["url"] for entry in snap.checks] == ["", ""]
 
@@ -282,7 +284,7 @@ def test_repoutils_parsing(
     settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
     monkeypatch.setattr(github, "graphql", lambda q, v=None: {"data": {"r0": _repo_node(pyproject=blob)}})
 
-    snap = dashboard.refresh_snapshots(["owner/repo"])["owner/repo"]
+    snap = dashboard.refresh_snapshots(["owner/repo"], ttl=TTL)["owner/repo"]
     assert (snap.has_repoutils, snap.repoutils_version) == expected
 
 
@@ -299,7 +301,7 @@ def test_empty_repo_and_no_checks(monkeypatch: pytest.MonkeyPatch, settings: Set
         },
     )
 
-    snaps = dashboard.refresh_snapshots(["owner/empty", "owner/nochecks"])
+    snaps = dashboard.refresh_snapshots(["owner/empty", "owner/nochecks"], ttl=TTL)
     empty = snaps["owner/empty"]
     assert empty.default_branch == ""
     assert empty.commit_count == 0
@@ -332,7 +334,7 @@ def test_partial_failure_records_error_without_losing_siblings(
         },
     )
 
-    snaps = dashboard.refresh_snapshots(["owner/good", "owner/missing", "not-a-valid-repo"])
+    snaps = dashboard.refresh_snapshots(["owner/good", "owner/missing", "not-a-valid-repo"], ttl=TTL)
     assert snaps["owner/good"].commit_count == 5
     assert snaps["owner/good"].error == ""
     assert "Could not resolve to a Repository" in snaps["owner/missing"].error
@@ -357,7 +359,7 @@ def test_top_level_graphql_error_and_access_error_preserve_cached_data(
         "graphql",
         lambda q, v=None: {"data": None, "errors": [{"message": "API rate limit exceeded"}]},
     )
-    snaps = dashboard.refresh_snapshots(["owner/a"])
+    snaps = dashboard.refresh_snapshots(["owner/a"], ttl=TTL)
     assert snaps["owner/a"].commit_count == 99
     assert snaps["owner/a"].error == "API rate limit exceeded"
     assert snaps["owner/a"].fetched_at is not None
@@ -372,7 +374,7 @@ def test_top_level_graphql_error_and_access_error_preserve_cached_data(
 
     monkeypatch.setattr(github, "graphql", failing_graphql)
     repos = ["owner/a"] + [f"owner/r{i}" for i in range(dashboard.BATCH_SIZE + 1)]
-    snaps = dashboard.refresh_snapshots(repos, force=True)
+    snaps = dashboard.refresh_snapshots(repos, force=True, ttl=TTL)
     # Stops after the first chunk fails instead of compounding timeouts.
     assert calls == 1
     assert snaps["owner/a"].commit_count == 99
@@ -393,13 +395,13 @@ def test_staleness_ttl_and_force_refresh(monkeypatch: pytest.MonkeyPatch, settin
     )
 
     assert dashboard.get_snapshots([]) == {}
-    assert dashboard.stale_repositories([]) == []
-    assert dashboard.has_stale_snapshots(["Owner/Fresh"]) is False
-    assert dashboard.stale_repositories(["Owner/Fresh", "owner/stale", "owner/missing"]) == [
+    assert dashboard.stale_repositories([], ttl=TTL) == []
+    assert dashboard.has_stale_snapshots(["Owner/Fresh"], ttl=TTL) is False
+    assert dashboard.stale_repositories(["Owner/Fresh", "owner/stale", "owner/missing"], ttl=TTL) == [
         "owner/stale",
         "owner/missing",
     ]
-    assert dashboard.has_stale_snapshots(["owner/fresh", "owner/stale"]) is True
+    assert dashboard.has_stale_snapshots(["owner/fresh", "owner/stale"], ttl=TTL) is True
 
     queried_repos: list[list[str]] = []
 
@@ -412,18 +414,18 @@ def test_staleness_ttl_and_force_refresh(monkeypatch: pytest.MonkeyPatch, settin
     monkeypatch.setattr(github, "graphql", fake_graphql)
 
     # force=False refreshes only stale and missing repos.
-    snaps = dashboard.refresh_snapshots(["owner/fresh", "owner/stale", "owner/missing"])
+    snaps = dashboard.refresh_snapshots(["owner/fresh", "owner/stale", "owner/missing"], ttl=TTL)
     assert queried_repos == [["owner/stale", "owner/missing"]]
     assert snaps["owner/fresh"].commit_count == 1
     assert snaps["owner/stale"].commit_count == 50
     assert snaps["owner/missing"].commit_count == 50
 
     # Calling again with force=False makes zero calls.
-    dashboard.refresh_snapshots(["owner/fresh", "owner/stale", "owner/missing"])
+    dashboard.refresh_snapshots(["owner/fresh", "owner/stale", "owner/missing"], ttl=TTL)
     assert len(queried_repos) == 1
 
     # force=True refreshes all requested repos.
-    snaps = dashboard.refresh_snapshots(["owner/fresh", "owner/stale"], force=True)
+    snaps = dashboard.refresh_snapshots(["owner/fresh", "owner/stale"], force=True, ttl=TTL)
     assert queried_repos[-1] == ["owner/fresh", "owner/stale"]
     assert snaps["owner/fresh"].commit_count == 50
 
@@ -442,8 +444,8 @@ def test_no_github_token_skips_network_and_preserves_cache(monkeypatch: pytest.M
 
     monkeypatch.setattr(github, "graphql", should_not_call)
 
-    assert dashboard.refresh_snapshots([]) == {}
-    snaps = dashboard.refresh_snapshots(["Owner/Cached", "owner/uncached"], force=True)
+    assert dashboard.refresh_snapshots([], ttl=TTL) == {}
+    snaps = dashboard.refresh_snapshots(["Owner/Cached", "owner/uncached"], force=True, ttl=TTL)
     assert list(snaps) == ["owner/cached"]
     assert snaps["owner/cached"].commit_count == 7
 
@@ -458,7 +460,7 @@ def test_no_transaction_open_during_github_call(monkeypatch: pytest.MonkeyPatch,
         return {"data": {"r0": _repo_node()}}
 
     monkeypatch.setattr(github, "graphql", fake_graphql)
-    dashboard.refresh_snapshots(["owner/repo"])
+    dashboard.refresh_snapshots(["owner/repo"], ttl=TTL)
     assert in_atomic == [False]
 
 
@@ -483,7 +485,7 @@ def test_concurrent_refresh_deduplicates_and_recovers_locks(
     results: list[dict[str, RepositorySnapshot]] = []
 
     def worker() -> None:
-        results.append(dashboard.refresh_snapshots(["owner/shared"]))
+        results.append(dashboard.refresh_snapshots(["owner/shared"], ttl=TTL))
         connection.close()
 
     t1 = threading.Thread(target=worker)
@@ -491,7 +493,7 @@ def test_concurrent_refresh_deduplicates_and_recovers_locks(
     assert entered.wait(timeout=5)
 
     # Second concurrent refresh sees the active lease and returns immediately without calling GitHub.
-    second = dashboard.refresh_snapshots(["owner/shared"])
+    second = dashboard.refresh_snapshots(["owner/shared"], ttl=TTL)
     assert "owner/shared" in second
     assert calls == 1
 
@@ -507,7 +509,7 @@ def test_concurrent_refresh_deduplicates_and_recovers_locks(
         refreshing_since=timezone.now() - dashboard.REFRESH_LOCK_TIMEOUT - timedelta(seconds=5),
     )
     release.set()
-    snaps = dashboard.refresh_snapshots(["owner/shared"])
+    snaps = dashboard.refresh_snapshots(["owner/shared"], ttl=TTL)
     assert calls == 2
     assert snaps["owner/shared"].refreshing_since is None
 
@@ -517,7 +519,7 @@ def test_concurrent_refresh_deduplicates_and_recovers_locks(
 
     monkeypatch.setattr(github, "graphql", boom)
     with pytest.raises(RuntimeError, match="boom"):
-        dashboard.refresh_snapshots(["owner/shared"], force=True)
+        dashboard.refresh_snapshots(["owner/shared"], force=True, ttl=TTL)
     assert RepositorySnapshot.objects.get(repository="owner/shared").refreshing_since is None
 
 
@@ -544,7 +546,7 @@ def test_query_does_not_follow_renames(monkeypatch: pytest.MonkeyPatch, settings
         }
 
     monkeypatch.setattr(github, "graphql", fake_graphql)
-    snap = dashboard.refresh_snapshots(["owner/old"])["owner/old"]
+    snap = dashboard.refresh_snapshots(["owner/old"], ttl=TTL)["owner/old"]
     assert "repository(owner: $o0, name: $n0, followRenames: false)" in queries[0]
     assert "Could not resolve to a Repository" in snap.error
 
@@ -576,7 +578,7 @@ def test_nested_error_keeps_the_previous_snapshot(monkeypatch: pytest.MonkeyPatc
         },
     )
 
-    snaps = dashboard.refresh_snapshots(["owner/good", "owner/restricted"])
+    snaps = dashboard.refresh_snapshots(["owner/good", "owner/restricted"], ttl=TTL)
     assert snaps["owner/good"].commit_count == 5
     assert snaps["owner/good"].error == ""
     restricted = snaps["owner/restricted"]
@@ -604,7 +606,7 @@ def test_pyproject_beyond_parser_limits_affects_only_its_repository(
         },
     )
 
-    snaps = dashboard.refresh_snapshots(["owner/odd", "owner/good"])
+    snaps = dashboard.refresh_snapshots(["owner/odd", "owner/good"], ttl=TTL)
     assert (snaps["owner/odd"].has_repoutils, snaps["owner/odd"].error) == (False, "")
     assert snaps["owner/odd"].fetched_at is not None
     assert snaps["owner/good"].repoutils_version == "0.7.0"
@@ -625,7 +627,7 @@ def test_each_batch_is_claimed_just_before_its_fetch(monkeypatch: pytest.MonkeyP
         return {"data": {f"r{i}": _repo_node() for i in range(len(variables) // 2)}}
 
     monkeypatch.setattr(github, "graphql", fake_graphql)
-    dashboard.refresh_snapshots(repos)
+    dashboard.refresh_snapshots(repos, ttl=TTL)
     assert leased == [sorted(repos[: dashboard.BATCH_SIZE]), [repos[-1]]]
 
 
@@ -641,7 +643,7 @@ def test_a_refresh_whose_lease_was_reclaimed_writes_nothing(
         return {"data": {"r0": _repo_node(commits=100)}}
 
     monkeypatch.setattr(github, "graphql", slow_graphql)
-    snap = dashboard.refresh_snapshots(["owner/shared"])["owner/shared"]
+    snap = dashboard.refresh_snapshots(["owner/shared"], ttl=TTL)["owner/shared"]
     assert snap.commit_count == 200
     assert snap.refreshing_since == newer
     assert snap.fetched_at is None
@@ -652,6 +654,6 @@ def test_a_refresh_whose_lease_was_reclaimed_writes_nothing(
 
     monkeypatch.setattr(github, "graphql", failing_graphql)
     with pytest.raises(RuntimeError, match="boom"):
-        dashboard.refresh_snapshots(["owner/other"])
+        dashboard.refresh_snapshots(["owner/other"], ttl=TTL)
     # The cleanup leaves the other refresh's lease alone.
     assert RepositorySnapshot.objects.get(repository="owner/other").refreshing_since == newer
