@@ -3,6 +3,8 @@
 `swactory.core.jobs` makes jobs and changes their status. Nothing else should.
 """
 
+from collections import Counter
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import override
 
@@ -327,3 +329,62 @@ class UpgradeRecord(models.Model):
 
     class Meta:
         ordering = ["-started_at"]
+
+
+@dataclass(frozen=True)
+class CheckCounts:
+    """Counts of commit checks in each status bucket."""
+
+    passed: int = 0
+    failed: int = 0
+    pending: int = 0
+    neutral: int = 0
+
+
+class RepositorySnapshot(models.Model):
+    """Cached GitHub metadata for one repository, shared across workers and portfolios."""
+
+    # Normalized lower-case owner/name, matching PortfolioRepository.name and Job.repository.
+    repository = models.CharField(max_length=200, unique=True)
+    is_archived = models.BooleanField(default=False)
+
+    default_branch = models.CharField(max_length=255, blank=True, default="")
+    # 0 for empty repositories; None if never successfully fetched.
+    commit_count = models.PositiveIntegerField(null=True, blank=True)
+    latest_commit_sha = models.CharField(max_length=40, blank=True, default="")
+    latest_commit_url = models.URLField(max_length=500, blank=True, default="")
+    latest_commit_at = models.DateTimeField(null=True, blank=True)
+
+    checks_state = models.CharField(max_length=20, blank=True, default="")
+    checks = models.JSONField(default=list, blank=True)
+    checks_total_count = models.PositiveIntegerField(default=0)
+
+    open_prs = models.PositiveIntegerField(null=True, blank=True)
+    open_issues = models.PositiveIntegerField(null=True, blank=True)
+
+    has_repoutils = models.BooleanField(default=False)
+    repoutils_version = models.CharField(max_length=100, blank=True, default="")
+
+    fetched_at = models.DateTimeField(null=True, blank=True)
+    # Cross-worker lease timestamp while a refresh is in flight.
+    refreshing_since = models.DateTimeField(null=True, blank=True)
+    error = models.TextField(blank=True, default="")
+
+    class Meta:
+        ordering = ["repository"]
+
+    @override
+    def __str__(self) -> str:
+        return self.repository
+
+    @property
+    def check_counts(self) -> CheckCounts:
+        """Counts of normalized check entries grouped by bucket."""
+        counts = Counter(entry["bucket"] for entry in self.checks)
+        return CheckCounts(
+            passed=counts["passed"], failed=counts["failed"], pending=counts["pending"], neutral=counts["neutral"]
+        )
+
+    def is_stale(self, ttl: timedelta) -> bool:
+        """Whether the snapshot has never been fetched or is older than ttl."""
+        return self.fetched_at is None or timezone.now() - self.fetched_at >= ttl

@@ -131,20 +131,22 @@ def token() -> str:
     return next(iter(GitHubLogin.objects.values_list("token", flat=True)), "")
 
 
-def _get(path: str) -> tuple[dict[str, Any], http.client.HTTPMessage]:
-    """The JSON object at path in the API, and the answer's headers."""
-    request = urllib.request.Request(
-        f"{API_URL}/{path}",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token()}",
-            "User-Agent": "swactory",
-        },
-    )
+def _api_request(
+    path: str, *, data: bytes | None = None, content_type: str | None = None
+) -> tuple[dict[str, Any], http.client.HTTPMessage]:
+    """Send an authenticated API request and return the JSON object and response headers."""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token()}",
+        "User-Agent": "swactory",
+    }
+    if content_type is not None:
+        headers["Content-Type"] = content_type
+    request = urllib.request.Request(f"{API_URL}/{path}", data=data, headers=headers)
     try:
         with urllib.request.build_opener(_RedirectsInApi).open(request, timeout=TIMEOUT) as response:
             answer: Any = json.load(response)
-            headers: http.client.HTTPMessage = response.headers
+            response_headers: http.client.HTTPMessage = response.headers
     except urllib.error.HTTPError as e:
         with e:
             raise (NotFoundError if e.code == 404 else AccessError)(_refusal(e)) from e
@@ -154,7 +156,27 @@ def _get(path: str) -> tuple[dict[str, Any], http.client.HTTPMessage]:
         raise AccessError("GitHub's answer isn't JSON.") from e
     if not isinstance(answer, dict):
         raise AccessError("GitHub's answer isn't a JSON object.")
-    return answer, headers
+    return answer, response_headers
+
+
+def _get(path: str) -> tuple[dict[str, Any], http.client.HTTPMessage]:
+    """The JSON object at path in the API, and the answer's headers."""
+    return _api_request(path)
+
+
+def graphql(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Run a GraphQL query against GitHub's API, returning the parsed JSON response.
+
+    Callers should inspect both ``data`` and ``errors`` to handle partial failures,
+    and must never call this inside a database transaction.
+    """
+    payload: dict[str, Any] = {"query": query}
+    if variables is not None:
+        payload["variables"] = variables
+    answer, _ = _api_request("graphql", data=json.dumps(payload).encode(), content_type="application/json")
+    if "data" not in answer and "errors" not in answer:
+        raise AccessError("GitHub's GraphQL answer has neither data nor errors.")
+    return answer
 
 
 def token_kind() -> str:

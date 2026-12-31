@@ -45,6 +45,7 @@ class FakeGitHub(ThreadingHTTPServer):
         # The device flow's answers about the token, in turn.
         self.token_answers: list[tuple[int, str]] = []
         self.posts: list[tuple[str, dict[str, list[str]]]] = []
+        self.raw_posts: list[tuple[str, str | None, str]] = []
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -64,15 +65,18 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body.encode())
 
     def do_POST(self) -> None:
-        fields = urllib.parse.parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+        raw_body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+        self.server.raw_posts.append((self.path, self.headers["Authorization"], raw_body))
+        fields = urllib.parse.parse_qs(raw_body)
         self.server.posts.append((self.path, fields))
         if self.path == "/login/oauth/access_token":
             status, body = self.server.token_answers.pop(0)
         else:
             status, body = self.server.answers.get(self.path, (404, "Not Found"))
         self.send_response(status)
-        if status == 302:
+        if status in (301, 302):
             self.send_header("Location", body)
+            body = ""
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body.encode())
@@ -450,3 +454,43 @@ def test_only_staff_can_see_the_token_page(client: Client, settings: Settings) -
     for path in ("/github/sign-in/", "/github/sign-in/check/", "/github/sign-in/cancel/", "/github/sign-out/"):
         assert client.post(path).status_code == 403
     assert 'href="/github/"' not in client.get("/").content.decode()
+
+
+def test_graphql_sends_query_and_variables(fake: FakeGitHub) -> None:
+    fake.answers["/graphql"] = (200, json.dumps({"data": {"viewer": {"login": "simon"}}}))
+    result = github.graphql("query ($x: Int!) { viewer { login } }", {"x": 1})
+    assert result == {"data": {"viewer": {"login": "simon"}}}
+    assert len(fake.raw_posts) == 1
+    path, auth, raw_body = fake.raw_posts[0]
+    assert path == "/graphql"
+    assert auth == "Bearer a-token"
+    assert json.loads(raw_body) == {"query": "query ($x: Int!) { viewer { login } }", "variables": {"x": 1}}
+
+    # Without variables, the key is omitted.
+    github.graphql("query { viewer { login } }")
+    assert json.loads(fake.raw_posts[1][2]) == {"query": "query { viewer { login } }"}
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (401, '{"message": "Bad credentials"}', "GitHub doesn't accept the controller's token."),
+        (403, '{"message": "API rate limit exceeded"}', "GitHub answered with HTTP 403: API rate limit exceeded"),
+        (502, "<html>", "GitHub answered with HTTP 502."),
+        (200, "<html>", "GitHub's answer isn't JSON."),
+        (200, "[]", "GitHub's answer isn't a JSON object."),
+        (200, "{}", "GitHub's GraphQL answer has neither data nor errors."),
+        (302, "http://127.0.0.1:1/", "GitHub answered with HTTP 302."),
+    ],
+)
+def test_graphql_errors(fake: FakeGitHub, status: int, body: str, expected: str) -> None:
+    fake.answers["/graphql"] = (status, body)
+    with pytest.raises(github.AccessError, match=expected):
+        github.graphql("query { viewer { login } }")
+
+
+def test_graphql_unreachable(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "a-token"
+    monkeypatch.setattr(github, "API_URL", "http://127.0.0.1:1")
+    with pytest.raises(github.AccessError, match="GitHub can't be reached:"):
+        github.graphql("query { viewer { login } }")
