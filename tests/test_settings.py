@@ -120,3 +120,10 @@ def test_cf_access_aud(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SWACTORY_TEST_AUD", "abc 123")
     with pytest.raises(ImproperlyConfigured, match="whitespace"):
         settings._env_cf_access_aud("SWACTORY_TEST_AUD")
+
+
+def test_storages_hash_collected_files_only() -> None:
+    assert settings._storages("/app/staticfiles")["staticfiles"]["BACKEND"].endswith(
+        "CompressedManifestStaticFilesStorage"
+    )
+    assert settings._storages(None)["staticfiles"]["BACKEND"] == "django.contrib.staticfiles.storage.StaticFilesStorage"
