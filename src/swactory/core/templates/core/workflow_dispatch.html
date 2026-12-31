@@ -1,0 +1,37 @@
+{% extends "core/base.html" %}
+{% block title %}Run {{ workflow.name }} - swactory{% endblock title %}
+{% block content %}
+    <div class="title">
+        <div>
+            <p class="breadcrumb">
+                <a href="{% url 'portfolios' %}">Portfolios</a> /
+                <a href="{% url 'portfolio_dashboard' portfolio.pk %}">{{ portfolio }}</a>
+            </p>
+            <h1>Run {{ workflow.name }}</h1>
+            <p class="muted dashboard-meta">
+                <code>{{ repository.name }}</code> · <code>{{ workflow.file }}</code> ·
+                <a href="{{ actions_url }}">View on GitHub</a>
+            </p>
+        </div>
+    </div>
+    {% if env_error %}<p role="alert" class="repo-error">{{ env_error }}</p>{% endif %}
+    <form class="form" method="post">
+        {% csrf_token %}
+        {{ form.non_field_errors }}
+        <div>{{ form.ref.as_field_group }}</div>
+        {% for field, is_boolean in form.input_fields %}
+            {% if is_boolean %}
+                <div class="check">
+                    {{ field.errors }}
+                    <label for="{{ field.id_for_label }}">{{ field }}{{ field.label }}</label>
+                    {% if field.help_text %}
+                        <div class="helptext" id="{{ field.id_for_label }}_helptext">{{ field.help_text }}</div>
+                    {% endif %}
+                </div>
+            {% else %}
+                <div>{{ field.as_field_group }}</div>
+            {% endif %}
+        {% endfor %}
+        <button type="submit" class="primary">Run workflow</button>
+    </form>
+{% endblock content %}

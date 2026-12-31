@@ -364,6 +364,8 @@ class RepositorySnapshot(models.Model):
 
     open_prs = models.PositiveIntegerField(null=True, blank=True)
     open_issues = models.PositiveIntegerField(null=True, blank=True)
+    # None until a refresh reads them, so a snapshot from before they were read doesn't claim there are none.
+    workflows = models.JSONField(null=True, blank=True, default=None)
 
     has_repoutils = models.BooleanField(default=False)
     repoutils_version = models.CharField(max_length=100, blank=True, default="")
@@ -459,3 +461,16 @@ class RepositoryOpenItems(models.Model):
     refreshing_since = models.DateTimeField(null=True)
     attempted_at = models.DateTimeField(null=True)
     error = models.TextField(blank=True)
+
+
+class RepositoryWorkflows(models.Model):
+    """Cached workflow metadata and default-branch run summaries, shared across portfolios."""
+
+    repository = models.CharField(max_length=200, primary_key=True)
+    workflows_etag = models.CharField(max_length=200, blank=True, default="")
+    workflows_meta = models.JSONField(default=dict)
+    runs = models.JSONField(default=dict)
+    fetched_at = models.DateTimeField(null=True)
+    refreshing_since = models.DateTimeField(null=True)
+    attempted_at = models.DateTimeField(null=True)
+    error = models.TextField(blank=True, default="")

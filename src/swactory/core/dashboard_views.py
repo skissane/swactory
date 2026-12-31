@@ -3,13 +3,18 @@
 from typing import Any
 
 from django.contrib import messages
-from django.http import HttpRequest, HttpResponse
+from django.http import Http404, HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST, require_safe
 
-from swactory.core import dashboard, github, open_items
-from swactory.core.forms import DashboardSettingsForm
-from swactory.core.models import DashboardSettings, Portfolio, PortfolioRepository, RepositorySnapshot
+from swactory.core import dashboard, github, open_items, workflows
+from swactory.core.forms import DashboardSettingsForm, WorkflowDispatchForm
+from swactory.core.models import (
+    DashboardSettings,
+    Portfolio,
+    PortfolioRepository,
+    RepositorySnapshot,
+)
 from swactory.core.views import check_staff
 
 
@@ -91,5 +96,102 @@ def repository_open_items(request: HttpRequest, portfolio_id: int, repository_id
             "cache": cache,
             "show": show,
             "sections": [found for found in sections if not show or found["key"] == show],
+        },
+    )
+
+
+@require_POST
+def repository_workflows(request: HttpRequest, portfolio_id: int, repository_id: int) -> HttpResponse:
+    """Lazily load and render a repository's scheduled and dispatchable workflows."""
+    repository = get_object_or_404(PortfolioRepository, portfolio_id=portfolio_id, pk=repository_id)
+    snapshot = RepositorySnapshot.objects.filter(repository=repository.name.strip().lower()).first()
+    cache = workflows.load(repository.name, snapshot)
+    entries = (
+        workflows.build_entries(
+            repository.name,
+            snapshot,
+            cache,
+            portfolio_id=portfolio_id,
+            repository_id=repository_id,
+        )
+        if cache.fetched_at
+        else []
+    )
+    return render(
+        request,
+        "core/_repository_workflows.html",
+        {
+            "cache": cache,
+            "entries": entries,
+            "actions_url": f"{github.LOGIN_URL}/{repository.name.strip().lower()}/actions",
+        },
+    )
+
+
+def workflow_dispatch(request: HttpRequest, portfolio_id: int, repository_id: int, workflow_file: str) -> HttpResponse:
+    """Staff-only form to start a workflow_dispatch run on GitHub."""
+    check_staff(request)
+    repository = get_object_or_404(
+        PortfolioRepository.objects.select_related("portfolio"),
+        portfolio_id=portfolio_id,
+        pk=repository_id,
+    )
+    repo_key = repository.name.strip().lower()
+    snapshot = RepositorySnapshot.objects.filter(repository=repo_key).first()
+    workflow = next(
+        (
+            wf
+            for wf in (snapshot.workflows if snapshot is not None else None) or []
+            if wf.get("file") == workflow_file and wf.get("has_dispatch")
+        ),
+        None,
+    )
+    if snapshot is None or workflow is None:
+        raise Http404("Dispatchable workflow not found.")
+
+    workflow_inputs: list[dict[str, Any]] = list(workflow.get("inputs") or [])
+    needs_environments = any(spec.get("type") == "environment" for spec in workflow_inputs)
+    environments: list[str] = []
+    env_error = ""
+    if needs_environments:
+        if github.token():
+            try:
+                environments = github.list_environments(repo_key)
+            except github.AccessError as exc:
+                env_error = f"Couldn't load repository environments: {exc}"
+        else:
+            env_error = "GitHub access is not configured."
+
+    form = WorkflowDispatchForm(
+        request.POST if request.method == "POST" else None,
+        default_branch=snapshot.default_branch,
+        workflow_inputs=workflow_inputs,
+        environments=environments,
+        label_suffix="",
+    )
+    if request.method == "POST" and form.is_valid():
+        if not github.token():
+            form.add_error(None, "GitHub access is not configured.")
+        else:
+            ref, inputs = form.dispatch_payload()
+            workflow_id = workflows.workflow_id_for(repo_key, workflow_file)
+            try:
+                run_url = github.dispatch_workflow(repo_key, workflow_id, ref=ref, inputs=inputs)
+            except github.AccessError as exc:
+                form.add_error(None, str(exc))
+            else:
+                workflows.invalidate(repo_key)
+                return redirect(run_url or workflows.actions_workflow_url(repo_key, workflow_file))
+
+    return render(
+        request,
+        "core/workflow_dispatch.html",
+        {
+            "portfolio": repository.portfolio,
+            "repository": repository,
+            "workflow": workflow,
+            "actions_url": workflows.actions_workflow_url(repo_key, workflow_file),
+            "env_error": env_error,
+            "form": form,
         },
     )

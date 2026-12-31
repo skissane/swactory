@@ -171,7 +171,7 @@ button:disabled { opacity: .6; cursor: wait; }
     text-decoration: none;
 }
 .badge-archived { border: 1px solid var(--line); color: var(--muted); }
-.badge-lost { border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.badge-lost, .badge-warn { border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
 
 .repo-name { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .repo-meta { display: flex; flex-wrap: wrap; gap: .4rem; font-size: .85rem; }
@@ -214,3 +214,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .open-item { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; padding: .6rem 0; border-top: 1px solid var(--line); }
 .open-item > div:first-child { flex: 1 1 22rem; min-width: 0; }
 .open-item .badge { border: 1px solid var(--line); }
+.open-item .badge-warn { border-color: var(--warn); }
+.workflow-title { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.workflow-meta { display: flex; flex-wrap: wrap; gap: .25rem .8rem; margin-top: .2rem; font-size: .88rem; }
+.workflow-latest { font-weight: 600; }

@@ -14,7 +14,7 @@ from django.db.models import Count, Q
 from django.urls import reverse
 from django.utils import timezone
 
-from swactory.core import github, jobs
+from swactory.core import github, jobs, workflows
 from swactory.core.models import CheckCounts, Job, RepositorySnapshot
 
 logger = logging.getLogger(__name__)
@@ -58,6 +58,17 @@ _REPO_FIELDS = """
     openIssues: issues(states: OPEN) { totalCount }
     pyproject: object(expression: "HEAD:pyproject.toml") {
       ... on Blob { text byteSize isTruncated }
+    }
+    workflows: object(expression: "HEAD:.github/workflows") {
+      ... on Tree {
+        entries {
+          name
+          type
+          object {
+            ... on Blob { text byteSize isTruncated }
+          }
+        }
+      }
     }
 """
 
@@ -272,6 +283,7 @@ def _parse_repository_node(node: dict[str, Any]) -> dict[str, Any]:
         "checks_total_count": checks_total_count,
         "open_prs": int(node["openPRs"]["totalCount"]),
         "open_issues": int(node["openIssues"]["totalCount"]),
+        "workflows": workflows.parse_tree(node.get("workflows")),
         "has_repoutils": has_repoutils,
         "repoutils_version": repoutils_version,
         "error": "",
@@ -439,6 +451,8 @@ class RepositoryRow:
     github_url: str
     pulls_url: str
     issues_url: str
+    actions_url: str
+    workflow_count: int | None
     snapshot: RepositorySnapshot | None
     commit_url: str
     commit_sha_short: str
@@ -545,12 +559,15 @@ def build_portfolio_rows(
         commit_sha_short = snapshot.latest_commit_sha[:7] if snapshot is not None else ""
         counts = job_counts.get(key, JobCounts())
         github_url = f"https://github.com/{key}"
+        workflow_count = len(snapshot.workflows) if snapshot is not None and snapshot.workflows is not None else None
         rows.append(
             RepositoryRow(
                 name=key,
                 github_url=github_url,
                 pulls_url=f"{github_url}/pulls",
                 issues_url=f"{github_url}/issues",
+                actions_url=f"{github_url}/actions",
+                workflow_count=workflow_count,
                 snapshot=snapshot,
                 commit_url=commit_url,
                 commit_sha_short=commit_sha_short,

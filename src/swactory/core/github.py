@@ -14,7 +14,7 @@ import urllib.request
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import IO, Any, override
+from typing import IO, Any, cast, override
 
 from django.conf import settings
 
@@ -81,6 +81,15 @@ class Wait:
     interval: int
 
 
+@dataclass(frozen=True)
+class ConditionalResponse:
+    """Result of a conditional GET request with an optional ETag."""
+
+    not_modified: bool
+    data: dict[str, Any] | None
+    etag: str
+
+
 class _RedirectsInApi(urllib.request.HTTPRedirectHandler):
     """Follows a redirect only within the API, as following one sends the token too."""
 
@@ -131,10 +140,13 @@ def token() -> str:
     return next(iter(GitHubLogin.objects.values_list("token", flat=True)), "")
 
 
-def _api_request(
-    path: str, *, data: bytes | None = None, content_type: str | None = None
-) -> tuple[dict[str, Any], http.client.HTTPMessage]:
-    """Send an authenticated API request and return the JSON object and response headers."""
+def _build_api_request(
+    path: str,
+    *,
+    data: bytes | None = None,
+    content_type: str | None = None,
+    extra_headers: dict[str, str] | None = None,
+) -> urllib.request.Request:
     headers = {
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token()}",
@@ -142,26 +154,111 @@ def _api_request(
     }
     if content_type is not None:
         headers["Content-Type"] = content_type
-    request = urllib.request.Request(f"{API_URL}/{path}", data=data, headers=headers)
+    if extra_headers:
+        headers.update(extra_headers)
+    return urllib.request.Request(f"{API_URL}/{path}", data=data, headers=headers)
+
+
+def _parse_json_object(raw: bytes) -> dict[str, Any]:
     try:
-        with urllib.request.build_opener(_RedirectsInApi).open(request, timeout=TIMEOUT) as response:
-            answer: Any = json.load(response)
-            response_headers: http.client.HTTPMessage = response.headers
-    except urllib.error.HTTPError as e:
-        with e:
-            raise (NotFoundError if e.code == 404 else AccessError)(_refusal(e)) from e
-    except (OSError, http.client.HTTPException) as e:
-        raise AccessError(f"GitHub can't be reached: {e}") from e
+        answer: Any = json.loads(raw)
     except ValueError as e:
         raise AccessError("GitHub's answer isn't JSON.") from e
     if not isinstance(answer, dict):
         raise AccessError("GitHub's answer isn't a JSON object.")
-    return answer, response_headers
+    return answer
+
+
+def _send(request: urllib.request.Request) -> tuple[int, bytes, http.client.HTTPMessage]:
+    """Send a request and return its status, body and headers, or raise GitHub's refusal.
+
+    A 304 Not Modified, which only a conditional request gets, comes back as an answer with an empty body.
+    """
+    try:
+        with urllib.request.build_opener(_RedirectsInApi).open(request, timeout=TIMEOUT) as response:
+            headers: http.client.HTTPMessage = response.headers
+            return response.status, response.read(), headers
+    except urllib.error.HTTPError as e:
+        with e:
+            if e.code == 304:
+                # HTTPError is typed with a plain Message, though it carries the HTTPMessage of the answer.
+                return 304, b"", cast(http.client.HTTPMessage, e.headers)
+            raise (NotFoundError if e.code == 404 else AccessError)(_refusal(e)) from e
+    except (OSError, http.client.HTTPException) as e:
+        raise AccessError(f"GitHub can't be reached: {e}") from e
+
+
+def _api_request(
+    path: str,
+    *,
+    data: bytes | None = None,
+    content_type: str | None = None,
+) -> tuple[dict[str, Any], http.client.HTTPMessage]:
+    """Send an authenticated API request and return the JSON object and response headers."""
+    _, raw, headers = _send(_build_api_request(path, data=data, content_type=content_type))
+    return _parse_json_object(raw), headers
 
 
 def _get(path: str) -> tuple[dict[str, Any], http.client.HTTPMessage]:
     """The JSON object at path in the API, and the answer's headers."""
     return _api_request(path)
+
+
+def get_conditional(path: str, *, etag: str = "") -> ConditionalResponse:
+    """GET a JSON object from the API, sending If-None-Match when etag is given.
+
+    Never call this inside a database transaction.
+    """
+    request = _build_api_request(path, extra_headers={"If-None-Match": etag} if etag else None)
+    status, raw, headers = _send(request)
+    if status == 304:
+        return ConditionalResponse(not_modified=True, data=None, etag=headers.get("ETag") or etag)
+    return ConditionalResponse(not_modified=False, data=_parse_json_object(raw), etag=headers.get("ETag") or "")
+
+
+def list_environments(repository: str) -> list[str]:
+    """Return sorted environment names configured for repository.
+
+    Never call this inside a database transaction.
+    """
+    answer, _ = _get(f"repos/{repository}/environments?per_page=100")
+    raw_envs = answer.get("environments")
+    if not isinstance(raw_envs, list):
+        return []
+    names = {
+        env["name"] for env in raw_envs if isinstance(env, dict) and isinstance(env.get("name"), str) and env["name"]
+    }
+    return sorted(names)
+
+
+def dispatch_workflow(
+    repository: str,
+    workflow_id: int | str,
+    *,
+    ref: str,
+    inputs: dict[str, str] | None = None,
+) -> str:
+    """Start a workflow_dispatch run on GitHub and return the new run's HTML URL, or '' if not returned.
+
+    Never call this inside a database transaction.
+    """
+    payload: dict[str, Any] = {"ref": ref, "return_run_details": True}
+    if inputs:
+        payload["inputs"] = inputs
+    ident = str(workflow_id) if isinstance(workflow_id, int) else urllib.parse.quote(workflow_id, safe="")
+    request = _build_api_request(
+        f"repos/{repository}/actions/workflows/{ident}/dispatches",
+        data=json.dumps(payload).encode(),
+        content_type="application/json",
+    )
+    status, raw, _ = _send(request)
+    if status == 204 or not raw.strip():
+        return ""
+    answer = _parse_json_object(raw)
+    html_url = answer.get("html_url")
+    if isinstance(html_url, str) and html_url.startswith(f"{LOGIN_URL}/"):
+        return html_url
+    return ""
 
 
 def graphql(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
