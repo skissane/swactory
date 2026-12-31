@@ -67,6 +67,7 @@
                                     <details class="checks-details">
                                         <summary>
                                             <span class="checks-summary">
+                                                <span class="disclosure-icon" aria-hidden="true"></span>
                                                 {% if row.check_counts.failed %}<span class="check-count check-failed">✗ {{ row.check_counts.failed }}</span>{% endif %}
                                                 {% if row.check_counts.pending %}
                                                     <span class="check-count check-pending">⏳ {{ row.check_counts.pending }}</span>
