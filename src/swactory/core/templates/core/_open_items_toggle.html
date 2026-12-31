@@ -10,7 +10,7 @@
             hx-vals='{"show": "{{ show }}"}'
             hx-target="#open-items-{{ repository.pk }} .item-pages"
             hx-indicator="#open-items-{{ repository.pk }}">
-        {{ count }}<span class="count-toggle-icon" aria-hidden="true"></span>
+        <span class="disclosure-icon" aria-hidden="true"></span><span class="count-toggle-count">{{ count }}</span>
     </button>
 {% else %}
     <a class="muted" href="{{ github_url }}">—</a>

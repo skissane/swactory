@@ -177,7 +177,8 @@ button:disabled { opacity: .6; cursor: wait; }
 .repo-meta { display: flex; flex-wrap: wrap; gap: .4rem; font-size: .85rem; }
 .repo-error { margin-top: .25rem; color: var(--bad); font-size: .85rem; white-space: normal; overflow-wrap: anywhere; max-width: 24rem; }
 
-.checks-details summary { cursor: pointer; }
+.checks-details summary { cursor: pointer; list-style: none; }
+.checks-details summary::-webkit-details-marker { display: none; }
 .checks-summary { display: inline-flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
 .check-count { font-weight: 600; }
 .check-passed { color: var(--good); }
@@ -195,10 +196,16 @@ button:disabled { opacity: .6; cursor: wait; }
 .job-count { font-weight: 600; text-decoration: none; }
 .job-count:hover { text-decoration: underline; }
 
-.count-toggle { display: inline-flex; align-items: center; gap: .3rem; padding: .1rem .5rem; color: var(--accent); }
-.count-toggle-icon::after { content: "▸"; font-size: .8em; }
-.count-toggle[aria-expanded="true"] { border-color: var(--accent); }
-.count-toggle[aria-expanded="true"] .count-toggle-icon::after { content: "▾"; }
+/* The checks and the open PRs and issues open the same way, so their toggles look the same. */
+.disclosure-icon { display: inline-block; width: 1em; font-size: .8em; text-align: center; }
+.disclosure-icon::after { content: "▶"; }
+.checks-details[open] > summary .disclosure-icon::after,
+.count-toggle[aria-expanded="true"] .disclosure-icon::after { content: "▼"; }
+.count-toggle { display: inline-flex; align-items: center; gap: .45rem; padding: 0; border: 0; background: none; font-weight: 600; }
+.count-toggle:hover .count-toggle-count { text-decoration: underline; }
+/* A dashboard has many links, which are easier to read without lines under them all. */
+.dashboard-table a:not(.button) { text-decoration: none; }
+.dashboard-table a:not(.button):hover, .dashboard-table a:not(.button):focus-visible { text-decoration: underline; }
 .open-items-row td { background: var(--page); }
 .open-items { white-space: normal; }
 .open-items h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; margin: 0 0 .25rem; font-size: 1rem; }
