@@ -7,12 +7,16 @@
 {% if cache.refreshing_since or cache.error %}
     <button type="button"
             hx-post="{{ request.path }}"
+            hx-vals='{"show": "{{ show }}"}'
             hx-target="closest .item-pages">Reload items</button>
     {% if cache.refreshing_since %}<span role="status">Refresh in progress…</span>{% endif %}
 {% endif %}
 {% for section in sections %}
     <section>
-        <h3>{{ section.title }}</h3>
+        <h3>
+            {{ section.title }}
+            <a class="section-link" href="{{ section.github_url }}">View on GitHub</a>
+        </h3>
         {% for item in section.items %}
             <div class="open-item">
                 <div>
@@ -36,6 +40,7 @@
                   hx-target="closest .item-pages"
                   hx-disabled-elt="find button">
                 <input type="hidden" name="section" value="{{ section.key }}">
+                <input type="hidden" name="show" value="{{ show }}">
                 <input type="hidden" name="version" value="{{ section.version }}">
                 Showing {{ section.items|length }} of {{ section.total }}
                 <button type="submit">Load more {{ section.title|lower }}</button>

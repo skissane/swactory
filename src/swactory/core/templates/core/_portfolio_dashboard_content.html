@@ -9,7 +9,8 @@
     </p>
     {% if rows %}
         <div class="table">
-            <table class="dashboard-table">
+            <table class="dashboard-table"
+                   hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
                 <thead>
                     <tr>
                         <th>Repository</th>
@@ -111,18 +112,10 @@
                                 {% endif %}
                             </td>
                             <td>
-                                {% if row.snapshot and row.snapshot.open_prs is not None %}
-                                    <a href="{{ row.pulls_url }}">{{ row.snapshot.open_prs }}</a>
-                                {% else %}
-                                    <a class="muted" href="{{ row.pulls_url }}">—</a>
-                                {% endif %}
+                                {% include "core/_open_items_toggle.html" with count=row.snapshot.open_prs show="pullRequests" title="Open pull requests" name=row.name github_url=row.pulls_url %}
                             </td>
                             <td>
-                                {% if row.snapshot and row.snapshot.open_issues is not None %}
-                                    <a href="{{ row.issues_url }}">{{ row.snapshot.open_issues }}</a>
-                                {% else %}
-                                    <a class="muted" href="{{ row.issues_url }}">—</a>
-                                {% endif %}
+                                {% include "core/_open_items_toggle.html" with count=row.snapshot.open_issues show="issues" title="Open issues" name=row.name github_url=row.issues_url %}
                             </td>
                             <td class="jobs-cell">
                                 <div class="job-counts">
@@ -163,18 +156,10 @@
                                 {% endif %}
                             </td>
                         </tr>
-                        <tr>
+                        <tr id="open-items-{{ repository.pk }}" class="open-items-row" hidden>
                             <td colspan="7" class="open-items">
-                                <details hx-post="{% url 'repository_open_items' portfolio.pk repository.pk %}"
-                                         hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
-                                         hx-trigger="open-items"
-                                         data-open-items="unloaded"
-                                         hx-target="find .item-pages">
-                                    <summary aria-label="Open PRs and issues for {{ row.name }}">Open PRs and issues</summary>
-                                    <div class="item-pages" aria-live="polite">
-                                        <span class="htmx-indicator">Loading…</span>
-                                    </div>
-                                </details>
+                                <span class="htmx-indicator muted">Loading…</span>
+                                <div class="item-pages" aria-live="polite"></div>
                             </td>
                         </tr>
                     {% endfor %}

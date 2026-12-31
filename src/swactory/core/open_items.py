@@ -153,5 +153,6 @@ def sections(cache: RepositoryOpenItems) -> list[dict[str, Any]]:
                 (label, reverse("new_job", query={"command": command, "url": url})) for command, label in commands
             ]
             items.append({**item, "url": url, "actions": actions})
-        result.append({**page, "key": key, "title": title, "pull": pull, "items": items})
+        github_url = f"https://github.com/{cache.repository}/{'pulls' if pull else 'issues'}"
+        result.append({**page, "key": key, "title": title, "pull": pull, "items": items, "github_url": github_url})
     return result

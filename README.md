@@ -38,7 +38,7 @@ A portfolio is a named collection of related GitHub repositories, which can belo
 Any worker can run jobs for the repositories in any portfolio, and nobody can submit a job for another repository.
 Only staff can change portfolios.
 
-On a portfolio dashboard, expand **Open PRs and issues** under a repository to see the 20 most recently updated open items of each kind.
+On a portfolio dashboard, click a repository's count of open PRs or open issues to see the 20 most recently updated of them below it, and click it again to hide them.
 Use **Load more** to see older items.
 Swactory fetches these lists on demand and shares them across portfolios for the dashboard cache lifetime, independently of **Refresh now**.
 If GitHub is unavailable, Swactory keeps the last results and waits a minute before retrying on request.

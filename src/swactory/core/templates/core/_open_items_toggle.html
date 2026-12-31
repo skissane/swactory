@@ -1,0 +1,17 @@
+{% if count == 0 %}
+    <a href="{{ github_url }}">0</a>
+{% elif count %}
+    <button type="button"
+            class="count-toggle"
+            aria-expanded="false"
+            aria-controls="open-items-{{ repository.pk }}"
+            aria-label="{{ count }} {{ title|lower }} in {{ name }}"
+            hx-post="{% url 'repository_open_items' portfolio.pk repository.pk %}"
+            hx-vals='{"show": "{{ show }}"}'
+            hx-target="#open-items-{{ repository.pk }} .item-pages"
+            hx-indicator="#open-items-{{ repository.pk }}">
+        {{ count }}<span class="count-toggle-icon" aria-hidden="true"></span>
+    </button>
+{% else %}
+    <a class="muted" href="{{ github_url }}">—</a>
+{% endif %}

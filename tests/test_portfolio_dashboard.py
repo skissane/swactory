@@ -63,8 +63,8 @@ def test_dashboard_renders_cached_snapshots_without_calling_github(
     html = response.content.decode()
     assert "Shop" in html
     assert 'href="https://github.com/owner/website"' in html
-    assert 'href="https://github.com/owner/website/pulls"' in html
-    assert 'href="https://github.com/owner/website/issues"' in html
+    assert 'aria-label="3 open pull requests in owner/website"' in html
+    assert 'aria-label="7 open issues in owner/website"' in html
     assert "<code>main</code>" in html
     assert "42 commits" in html
     assert "<code>abcdef1</code>" in html
@@ -394,10 +394,10 @@ def test_open_items_fragment(admin_client: Client, monkeypatch: pytest.MonkeyPat
     portfolio = _make_portfolio(repos=["owner/repo"])
     repo = portfolio.repositories.get()
     url = f"/portfolios/{portfolio.pk}/repositories/{repo.pk}/open-items/"
-    assert url in admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
     assert Client().post(url).status_code == 302
     assert admin_client.get(url).status_code == 405
     assert admin_client.post(url, {"section": "other"}).status_code == 400
+    assert admin_client.post(url, {"show": "other"}).status_code == 400
     assert admin_client.post(f"/portfolios/999/repositories/{repo.pk}/open-items/").status_code == 404
     csrf_client = Client(enforce_csrf_checks=True)
     csrf_client.cookies = admin_client.cookies
@@ -456,3 +456,31 @@ def test_shared_empty_items_and_stale_warning(
     RepositoryOpenItems.objects.update(fetched_at=timezone.now() - timedelta(days=1))
     stale = admin_client.post(second).content.decode()
     assert "&lt;limited&gt;" in stale and "Showing cached results" in stale and "No open issues." in stale
+
+
+def test_open_counts_toggle_one_list(admin_client: Client, monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "test"
+    portfolio = _make_portfolio(repos=["owner/repo", "owner/empty", "owner/unknown"])
+    for name, count in [("owner/repo", 3), ("owner/empty", 0)]:
+        RepositorySnapshot.objects.create(repository=name, open_prs=count, open_issues=count, fetched_at=timezone.now())
+    html = admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
+    # Only a count above 0 opens a list, in a row that's hidden until then.
+    assert 'aria-label="3 open pull requests in owner/repo"' in html
+    assert 'aria-label="3 open issues in owner/repo"' in html
+    assert html.count('class="count-toggle"') == 2
+    assert html.count('class="open-items-row" hidden') == 3
+    assert '<a href="https://github.com/owner/empty/pulls">0</a>' in html
+    assert '<a class="muted" href="https://github.com/owner/unknown/issues">—</a>' in html
+    assert "<details hx-post" not in html
+
+    item = {"number": 4, "title": "Item", "labels": {"nodes": []}, "updatedAt": "today"}
+    pull = {**item, "number": 5, "isDraft": False, "commits": {"nodes": []}}
+    page = {"totalCount": 1, "pageInfo": {"hasNextPage": False}}
+    data = {"pullRequests": {**page, "nodes": [pull]}, "issues": {**page, "nodes": [item]}}
+    monkeypatch.setattr(github, "graphql", lambda *args: {"data": {"repository": data}})
+    url = f"/portfolios/{portfolio.pk}/repositories/{portfolio.repositories.get(name='owner/repo').pk}/open-items/"
+    pulls = admin_client.post(url, {"show": "pullRequests"}).content.decode()
+    assert "#5 Item" in pulls and "#4 Item" not in pulls
+    assert 'href="https://github.com/owner/repo/pulls">View on GitHub' in pulls
+    issues = admin_client.post(url, {"show": "issues"}).content.decode()
+    assert "#4 Item" in issues and "#5 Item" not in issues and "Open pull requests" not in issues
