@@ -3,6 +3,7 @@
 `swactory.core.jobs` makes jobs and changes their status. Nothing else should.
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import override
@@ -379,21 +380,10 @@ class RepositorySnapshot(models.Model):
     @property
     def check_counts(self) -> CheckCounts:
         """Counts of normalized check entries grouped by bucket."""
-        passed = failed = pending = neutral = 0
-        if isinstance(self.checks, list):
-            for entry in self.checks:
-                if not isinstance(entry, dict):
-                    continue
-                match entry.get("bucket"):
-                    case "passed":
-                        passed += 1
-                    case "failed":
-                        failed += 1
-                    case "pending":
-                        pending += 1
-                    case "neutral":
-                        neutral += 1
-        return CheckCounts(passed=passed, failed=failed, pending=pending, neutral=neutral)
+        counts = Counter(entry["bucket"] for entry in self.checks)
+        return CheckCounts(
+            passed=counts["passed"], failed=counts["failed"], pending=counts["pending"], neutral=counts["neutral"]
+        )
 
     def is_stale(self, ttl: timedelta) -> bool:
         """Whether the snapshot has never been fetched or is older than ttl."""

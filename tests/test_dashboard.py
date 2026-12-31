@@ -530,3 +530,128 @@ def test_repository_snapshot_admin_is_read_only(admin_client: Client) -> None:
         admin_client.post(f"/admin/core/repositorysnapshot/{snap.pk}/change/", {"repository": "x/y"}).status_code == 403
     )
     assert admin_client.post(f"/admin/core/repositorysnapshot/{snap.pk}/delete/").status_code == 403
+
+
+def test_query_does_not_follow_renames(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    queries: list[str] = []
+
+    def fake_graphql(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        queries.append(query)
+        return {
+            "data": {"r0": None},
+            "errors": [{"path": ["r0"], "message": "Could not resolve to a Repository with the name 'owner/old'."}],
+        }
+
+    monkeypatch.setattr(github, "graphql", fake_graphql)
+    snap = dashboard.refresh_snapshots(["owner/old"])["owner/old"]
+    assert "repository(owner: $o0, name: $n0, followRenames: false)" in queries[0]
+    assert "Could not resolve to a Repository" in snap.error
+
+
+def test_nested_error_keeps_the_previous_snapshot(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    old_checks = [
+        {"name": "ci", "kind": "check_run", "status": "COMPLETED", "conclusion": "SUCCESS", "bucket": "passed"}
+    ]
+    RepositorySnapshot.objects.create(
+        repository="owner/restricted",
+        commit_count=9,
+        checks_state="SUCCESS",
+        checks=old_checks,
+        checks_total_count=1,
+        fetched_at=timezone.now() - timedelta(hours=1),
+    )
+    monkeypatch.setattr(
+        github,
+        "graphql",
+        lambda q, v=None: {
+            "data": {"r0": _repo_node(commits=5), "r1": _repo_node(commits=10, rollup=None)},
+            "errors": [
+                {
+                    "path": ["r1", "defaultBranchRef", "target", "statusCheckRollup"],
+                    "message": "Resource not accessible by integration",
+                }
+            ],
+        },
+    )
+
+    snaps = dashboard.refresh_snapshots(["owner/good", "owner/restricted"])
+    assert snaps["owner/good"].commit_count == 5
+    assert snaps["owner/good"].error == ""
+    restricted = snaps["owner/restricted"]
+    assert restricted.error == "Resource not accessible by integration"
+    assert restricted.commit_count == 9
+    assert restricted.checks == old_checks
+    assert restricted.checks_state == "SUCCESS"
+
+
+@pytest.mark.parametrize("text", ["x = " + "1" * 5000, "x = " + "[" * 5000 + "]" * 5000])
+def test_pyproject_beyond_parser_limits_affects_only_its_repository(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings, text: str
+) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    monkeypatch.setattr(
+        github,
+        "graphql",
+        lambda q, v=None: {
+            "data": {
+                "r0": _repo_node(pyproject={"text": text, "isTruncated": False}),
+                "r1": _repo_node(
+                    pyproject={"text": '[dependency-groups]\nrepoutils = ["repoutils>=0.7.0"]\n', "isTruncated": False}
+                ),
+            }
+        },
+    )
+
+    snaps = dashboard.refresh_snapshots(["owner/odd", "owner/good"])
+    assert (snaps["owner/odd"].has_repoutils, snaps["owner/odd"].error) == (False, "")
+    assert snaps["owner/odd"].fetched_at is not None
+    assert snaps["owner/good"].repoutils_version == "0.7.0"
+
+
+def test_each_batch_is_claimed_just_before_its_fetch(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    repos = [f"owner/r{i}" for i in range(dashboard.BATCH_SIZE + 1)]
+    leased: list[list[str]] = []
+
+    def fake_graphql(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        assert variables is not None
+        leased.append(
+            sorted(
+                RepositorySnapshot.objects.filter(refreshing_since__isnull=False).values_list("repository", flat=True)
+            )
+        )
+        return {"data": {f"r{i}": _repo_node() for i in range(len(variables) // 2)}}
+
+    monkeypatch.setattr(github, "graphql", fake_graphql)
+    dashboard.refresh_snapshots(repos)
+    assert leased == [sorted(repos[: dashboard.BATCH_SIZE]), [repos[-1]]]
+
+
+def test_a_refresh_whose_lease_was_reclaimed_writes_nothing(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    newer = timezone.now() + timedelta(seconds=1)
+
+    def slow_graphql(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        # While this call ran past REFRESH_LOCK_TIMEOUT, another refresh reclaimed the row and wrote newer data.
+        RepositorySnapshot.objects.filter(repository="owner/shared").update(refreshing_since=newer, commit_count=200)
+        return {"data": {"r0": _repo_node(commits=100)}}
+
+    monkeypatch.setattr(github, "graphql", slow_graphql)
+    snap = dashboard.refresh_snapshots(["owner/shared"])["owner/shared"]
+    assert snap.commit_count == 200
+    assert snap.refreshing_since == newer
+    assert snap.fetched_at is None
+
+    def failing_graphql(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        RepositorySnapshot.objects.filter(repository="owner/other").update(refreshing_since=newer)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(github, "graphql", failing_graphql)
+    with pytest.raises(RuntimeError, match="boom"):
+        dashboard.refresh_snapshots(["owner/other"])
+    # The cleanup leaves the other refresh's lease alone.
+    assert RepositorySnapshot.objects.get(repository="owner/other").refreshing_since == newer

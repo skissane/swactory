@@ -5,7 +5,7 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("core", "0007_job_repoutils_version"),
+        ("core", "0008_job_repository_indexes"),
     ]
 
     operations = [
