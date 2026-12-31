@@ -310,15 +310,17 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     with page.expect_event("console", lambda message: message.text == "settled"):
         page.evaluate("document.body.addEventListener('htmx:afterSettle', () => console.log('settled'), {once: true})")
         page.get_by_role("button", name="Refresh now").click()
-    disclosure = page.get_by_label("Open PRs and issues for owner/website")
-    # A first load that fails can be retried by closing and reopening the disclosure.
+    pulls = page.get_by_label("2 open pull requests in owner/website")
+    # A load that fails can be retried by clicking the count again.
     page.route("**/open-items/", lambda route: route.fulfill(status=500), times=1)
-    disclosure.press("Enter")
+    pulls.click()
     page.get_by_text("Couldn't load the items", exact=False).wait_for()
-    disclosure.press("Enter")
-    disclosure.press("Enter")
+    pulls.click()
     page.get_by_text("Show delivery dates", exact=False).wait_for()
     save("18-open-items")
+    page.get_by_label("2 open issues in owner/website").click()
+    page.get_by_text("Keep the shopping basket", exact=False).wait_for()
+    save("20-open-issues")
     page.set_viewport_size({"width": 390, "height": 800})
     save("19-open-items-phone")
     page.set_viewport_size({"width": 1200, "height": 800})

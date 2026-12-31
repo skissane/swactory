@@ -79,14 +79,17 @@ def repository_open_items(request: HttpRequest, portfolio_id: int, repository_id
     """Expand a portfolio member or request one more page from its cache."""
     repository = get_object_or_404(PortfolioRepository, portfolio_id=portfolio_id, pk=repository_id)
     section = request.POST.get("section", "")
-    if section and section not in open_items.SECTIONS:
+    show = request.POST.get("show", "")
+    if (section and section not in open_items.SECTIONS) or (show and show not in open_items.SECTIONS):
         return HttpResponse(status=400)
     cache = open_items.load(repository.name, section, request.POST.get("version", ""))
+    sections = open_items.sections(cache) if cache.fetched_at else []
     return render(
         request,
         "core/_repository_open_items.html",
         {
             "cache": cache,
-            "sections": open_items.sections(cache) if cache.fetched_at else [],
+            "show": show,
+            "sections": [found for found in sections if not show or found["key"] == show],
         },
     )

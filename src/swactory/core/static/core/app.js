@@ -1,4 +1,4 @@
-// Shows times in the browser's time zone, keeps a log scrolled to its end, and loads dashboard disclosures.
+// Shows times in the browser's time zone, keeps a log scrolled to its end, and shows a dashboard repository's open PRs or issues.
 (() => {
   "use strict";
 
@@ -39,44 +39,49 @@
   showLocalTimes(document);
   follow();
 
-  // A dashboard disclosure loads its items when it's first opened, and again if that load failed.
-  // toggle doesn't bubble, so it's caught on its way down.
-  document.addEventListener(
-    "toggle",
-    (event) => {
-      const details = event.target;
-      if (details instanceof HTMLDetailsElement && details.open && details.dataset.openItems === "unloaded") {
-        htmx.trigger(details, "open-items");
-      }
-    },
-    true,
-  );
-
-  function isDisclosure(element) {
-    return element instanceof HTMLDetailsElement && Boolean(element.dataset.openItems);
+  // A dashboard count of open PRs or issues shows its list in the row below it, and hides it when clicked again.
+  // htmx loads the list; this only shows and hides the row, which also stops a request to hide it.
+  function toggledRow(event) {
+    const button = event.detail.elt;
+    if (!(button instanceof HTMLButtonElement) || !button.classList.contains("count-toggle")) {
+      return [null, null];
+    }
+    return [button, document.getElementById(button.getAttribute("aria-controls"))];
   }
 
   document.addEventListener("htmx:beforeRequest", (event) => {
-    if (isDisclosure(event.detail.elt)) {
-      event.detail.elt.dataset.openItems = "loading";
+    const [button, row] = toggledRow(event);
+    if (!row) {
+      return;
     }
+    const wasOpen = button.getAttribute("aria-expanded") === "true";
+    for (const toggle of document.querySelectorAll(".count-toggle")) {
+      if (toggle.getAttribute("aria-controls") === row.id) {
+        toggle.setAttribute("aria-expanded", "false");
+      }
+    }
+    if (wasOpen) {
+      event.preventDefault();
+      row.hidden = true;
+      return;
+    }
+    button.setAttribute("aria-expanded", "true");
+    row.querySelector(".item-pages")?.replaceChildren();
+    row.hidden = false;
   });
 
   document.addEventListener("htmx:afterRequest", (event) => {
-    const details = event.detail.elt;
-    if (!isDisclosure(details)) {
+    const [button, row] = toggledRow(event);
+    if (!row || event.detail.successful) {
       return;
     }
-    details.dataset.openItems = event.detail.successful ? "loaded" : "unloaded";
-    const pages = details.querySelector(".item-pages");
-    pages?.querySelector(".load-error")?.remove();
-    if (!event.detail.successful) {
-      const message = document.createElement("p");
-      message.setAttribute("role", "alert");
-      message.className = "repo-error load-error";
-      message.textContent = "Couldn't load the items. Close and reopen this to try again.";
-      pages?.prepend(message);
-    }
+    // Clicking the count again then retries rather than hiding the row.
+    button.setAttribute("aria-expanded", "false");
+    const message = document.createElement("p");
+    message.setAttribute("role", "alert");
+    message.className = "repo-error";
+    message.textContent = "Couldn't load the items. Click the count again to try again.";
+    row.querySelector(".item-pages")?.replaceChildren(message);
   });
 
   const source = document.getElementById("id_repoutils_source");
