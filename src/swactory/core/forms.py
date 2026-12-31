@@ -11,7 +11,7 @@ from django.db import transaction
 from django.forms import BoundField
 
 from swactory.core import github, jobs
-from swactory.core.models import Job, Portfolio, PortfolioRepository
+from swactory.core.models import DashboardSettings, Job, Portfolio, PortfolioRepository
 
 _OPTIONS = ("plan", "review")
 _REPOUTILS = ("repoutils_source", "repoutils_ref")
@@ -132,3 +132,41 @@ class PortfolioRepositoryForm(forms.ModelForm[PortfolioRepository]):
         if name in self.problems:
             raise ValidationError(self.problems[name])
         return name
+
+
+class DashboardSettingsForm(forms.ModelForm[DashboardSettings]):
+    """Configures the portfolio dashboard's cache TTL and recent job history window."""
+
+    class Meta:
+        model = DashboardSettings
+        fields = ["cache_ttl_minutes", "job_history_days"]
+        widgets = {
+            "cache_ttl_minutes": forms.NumberInput(
+                attrs={
+                    "min": DashboardSettings.MIN_CACHE_TTL_MINUTES,
+                    "max": DashboardSettings.MAX_CACHE_TTL_MINUTES,
+                }
+            ),
+            "job_history_days": forms.NumberInput(
+                attrs={
+                    "min": DashboardSettings.MIN_JOB_HISTORY_DAYS,
+                    "max": DashboardSettings.MAX_JOB_HISTORY_DAYS,
+                }
+            ),
+        }
+
+    @override
+    def save(self, commit: bool = True) -> DashboardSettings:
+        if not commit:
+            instance = super().save(commit=False)
+            instance.pk = 1
+            return instance
+        instance, _ = DashboardSettings.objects.update_or_create(
+            pk=1,
+            defaults={
+                "cache_ttl_minutes": self.cleaned_data["cache_ttl_minutes"],
+                "job_history_days": self.cleaned_data["job_history_days"],
+            },
+        )
+        self.instance = instance
+        return instance

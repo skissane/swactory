@@ -6,11 +6,11 @@
 from collections import Counter
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import override
+from typing import Any, Self, override
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
-from django.core.validators import RegexValidator
+from django.core.validators import MaxValueValidator, MinValueValidator, RegexValidator
 from django.db import models
 from django.utils import timezone
 
@@ -388,3 +388,60 @@ class RepositorySnapshot(models.Model):
     def is_stale(self, ttl: timedelta) -> bool:
         """Whether the snapshot has never been fetched or is older than ttl."""
         return self.fetched_at is None or timezone.now() - self.fetched_at >= ttl
+
+
+class DashboardSettings(models.Model):
+    """Singleton configuration for the portfolio dashboard."""
+
+    DEFAULT_CACHE_TTL_MINUTES = 15
+    MIN_CACHE_TTL_MINUTES = 1
+    MAX_CACHE_TTL_MINUTES = 1440
+    DEFAULT_JOB_HISTORY_DAYS = 7
+    MIN_JOB_HISTORY_DAYS = 1
+    MAX_JOB_HISTORY_DAYS = 365
+
+    cache_ttl_minutes = models.PositiveIntegerField(
+        "GitHub cache TTL (minutes)",
+        default=DEFAULT_CACHE_TTL_MINUTES,
+        validators=[MinValueValidator(MIN_CACHE_TTL_MINUTES), MaxValueValidator(MAX_CACHE_TTL_MINUTES)],
+        help_text=(
+            "How long cached GitHub metadata is considered fresh before auto-refreshing"
+            f" ({MIN_CACHE_TTL_MINUTES}-{MAX_CACHE_TTL_MINUTES} minutes)."
+        ),
+    )
+    job_history_days = models.PositiveIntegerField(
+        "Recent job history window (days)",
+        default=DEFAULT_JOB_HISTORY_DAYS,
+        validators=[MinValueValidator(MIN_JOB_HISTORY_DAYS), MaxValueValidator(MAX_JOB_HISTORY_DAYS)],
+        help_text=(
+            "How many days of finished jobs to include in portfolio dashboard counts"
+            f" ({MIN_JOB_HISTORY_DAYS}-{MAX_JOB_HISTORY_DAYS} days)."
+        ),
+    )
+
+    class Meta:
+        verbose_name = "dashboard settings"
+        verbose_name_plural = "dashboard settings"
+        constraints = [models.CheckConstraint(condition=models.Q(pk=1), name="one_dashboard_settings")]
+
+    @classmethod
+    def load(cls) -> Self:
+        """Return the stored singleton settings row, or an unsaved default instance without writing to the DB."""
+        return cls.objects.filter(pk=1).first() or cls(pk=1)
+
+    @override
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @property
+    def cache_ttl(self) -> timedelta:
+        return timedelta(minutes=self.cache_ttl_minutes)
+
+    @property
+    def job_history_window(self) -> timedelta:
+        return timedelta(days=self.job_history_days)
+
+    @override
+    def __str__(self) -> str:
+        return "Dashboard settings"

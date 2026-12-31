@@ -286,6 +286,8 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     page.get_by_role("link", name="Shop", exact=True).click()
     page.locator(".dashboard-table").wait_for()
     save("16-portfolio-dashboard")
+    page.goto(f"{url}/portfolios/settings/")
+    save("17-dashboard-settings")
     page.goto(f"{url}/github/")
     save("09-github")
     page.get_by_role("button", name="Sign out").click()

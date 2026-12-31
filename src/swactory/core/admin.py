@@ -14,7 +14,15 @@ from django.utils.cache import add_never_cache_headers
 
 from swactory.core import github, worker_tokens
 from swactory.core.forms import PortfolioRepositoryForm, clean_repository
-from swactory.core.models import Job, Portfolio, PortfolioRepository, RepositorySnapshot, UpgradeRecord, Worker
+from swactory.core.models import (
+    DashboardSettings,
+    Job,
+    Portfolio,
+    PortfolioRepository,
+    RepositorySnapshot,
+    UpgradeRecord,
+    Worker,
+)
 
 
 class PortfolioRepositoryInline(admin.TabularInline[PortfolioRepository, Portfolio]):
@@ -181,4 +189,17 @@ class RepositorySnapshotAdmin(admin.ModelAdmin[RepositorySnapshot]):
 
     @override
     def has_delete_permission(self, request: HttpRequest, obj: RepositorySnapshot | None = None) -> bool:
+        return False
+
+
+@admin.register(DashboardSettings)
+class DashboardSettingsAdmin(admin.ModelAdmin[DashboardSettings]):
+    list_display = ("__str__", "cache_ttl_minutes", "job_history_days")
+
+    @override
+    def has_add_permission(self, request: HttpRequest) -> bool:
+        return not DashboardSettings.objects.exists() and super().has_add_permission(request)
+
+    @override
+    def has_delete_permission(self, request: HttpRequest, obj: DashboardSettings | None = None) -> bool:
         return False
