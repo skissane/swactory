@@ -343,14 +343,17 @@ def test_repoutils_version_fields_are_staff_only(client: Client, user: User) -> 
     # Even a crafted POST from a non-staff user ignores the repoutils fields and queues bundled.
     response = client.post(
         "/jobs/new/",
-        {"command": "plan-issue", "url": ISSUE, "harness": "claude", "repoutils_source": "latest"},
+        {"command": "plan-issue", "url": ISSUE, "harness": "claude", "repoutils_source": "main"},
     )
     assert response.status_code == 302
     assert Job.objects.get().repoutils_source == "bundled"
 
     user.is_staff = True
     user.save()
-    assert "Repoutils version" in page(client, "/jobs/new/")
+    form = page(client, "/jobs/new/")
+    assert "Repoutils version" in form
+    assert "Latest main" in form
+    assert "Swactory is tested only with its bundled repoutils" in form
     bad = client.post(
         "/jobs/new/",
         {
@@ -369,14 +372,13 @@ def test_repoutils_version_fields_are_staff_only(client: Client, user: User) -> 
             "command": "plan-issue",
             "url": ISSUE,
             "harness": "claude",
-            "repoutils_source": "git",
-            "repoutils_ref": "main",
+            "repoutils_source": "main",
         },
     )
     assert good.status_code == 302
     created = Job.objects.order_by("-pk").first()
     assert created is not None
-    assert (created.repoutils_source, created.repoutils_ref) == ("git", "main")
+    assert (created.repoutils_source, created.repoutils_ref) == ("main", "")
 
 
 def test_job_status_displays_repoutils_versions(client: Client, worker: Worker) -> None:
@@ -384,18 +386,28 @@ def test_job_status_displays_repoutils_versions(client: Client, worker: Worker) 
     queued_git = submit(repoutils_source="git", repoutils_ref="main")
     html = page(client, f"/jobs/{queued_git.pk}/")
     assert "Git ref: main" in html
-    assert "that allows other repoutils versions" in html
+    assert "It's waiting for a free worker." in html
 
-    claimed = jobs.claim(worker, "lease-git", allow_repoutils_versions=True)
+    claimed = jobs.claim(worker, "lease-git")
     assert claimed == queued_git
     jobs.update(queued_git.pk, worker, "lease-git", [], repoutils_resolved=sha)
     html = page(client, f"/jobs/{queued_git.pk}/")
     assert f'href="https://github.com/sjktools/repoutils/commit/{sha}"' in html
     assert "<code>a1b2c3d4e5f6</code>" in html
 
+    main = submit(repoutils_source="main")
+    assert "Latest main" in page(client, f"/jobs/{main.pk}/")
+    jobs.claim(worker, "lease-main")
+    jobs.update(main.pk, worker, "lease-main", [], repoutils_resolved=sha)
+    html = page(client, f"/jobs/{main.pk}/")
+    assert (
+        f'Latest main (<a href="https://github.com/sjktools/repoutils/commit/{sha}"><code>a1b2c3d4e5f6</code></a>)'
+        in html
+    )
+
     latest = submit(repoutils_source="latest")
     assert "Latest release" in page(client, f"/jobs/{latest.pk}/")
-    jobs.claim(worker, "lease-latest", allow_repoutils_versions=True)
+    jobs.claim(worker, "lease-latest")
     jobs.update(latest.pk, worker, "lease-latest", [], repoutils_resolved="0.8.0")
     assert "0.8.0 (latest)" in page(client, f"/jobs/{latest.pk}/")
 

@@ -33,7 +33,7 @@
                 <legend>Repoutils version</legend>
                 {% for field in form.repoutils_fields %}<div>{{ field.as_field_group }}</div>{% endfor %}
                 <p class="helptext">
-                    Non-bundled versions aren't tested against this worker's options, and only run on workers that allow them.
+                    Swactory is tested only with its bundled repoutils, so another version may not accept the options that swactory passes it.
                 </p>
             </fieldset>
         {% endif %}

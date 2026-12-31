@@ -23,7 +23,7 @@ MAX_REQUEST_BYTES = 32 * 1024 * 1024
 
 # The repository that git-ref repoutils versions come from; no other is allowed.
 REPOUTILS_REPOSITORY = "sjktools/repoutils"
-REPOUTILS_SOURCES = frozenset({"bundled", "latest", "version", "git"})
+REPOUTILS_SOURCES = frozenset({"bundled", "latest", "main", "version", "git"})
 MAX_REPOUTILS_REF_LENGTH = 100
 MAX_REPOUTILS_RESOLVED_LENGTH = 100
 
@@ -81,8 +81,8 @@ def is_full_sha(value: str) -> bool:
 def validate_repoutils(source: str, ref: str) -> str | None:
     """Return an error message if (source, ref) is invalid, or None if valid."""
     if source not in REPOUTILS_SOURCES:
-        return "Choose bundled, latest, version or git."
-    if source in ("bundled", "latest"):
+        return "Choose bundled, latest, main, version or git."
+    if source in ("bundled", "latest", "main"):
         if ref:
             return "Leave this blank unless choosing a specific version or git ref."
         return None

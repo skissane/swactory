@@ -110,11 +110,10 @@ def _change(job: Job, status: Job.Status, **fields: Any) -> Job:
     return job
 
 
-def claim(worker: Worker, lease: str, *, allow_repoutils_versions: bool = False) -> Job | None:
+def claim(worker: Worker, lease: str) -> Job | None:
     """Give worker the oldest queued job, if there is one and the worker is enabled.
 
-    It passes over a job whose repository has left every portfolio since someone submitted it,
-    and any job with a non-bundled repoutils version unless allow_repoutils_versions is True.
+    It passes over a job whose repository has left every portfolio since someone submitted it.
 
     The worker makes up lease, a new secret for each claim. If it never gets
     the answer, it claims again with the same lease, and gets the same job.
@@ -128,8 +127,6 @@ def claim(worker: Worker, lease: str, *, allow_repoutils_versions: bool = False)
             return None
         allowed = PortfolioRepository.objects.values("name")
         queued = Job.objects.filter(status=_Status.QUEUED, repository__in=allowed)
-        if not allow_repoutils_versions:
-            queued = queued.filter(repoutils_source=Job.RepoutilsSource.BUNDLED)
         job = queued.order_by("pk").first()
         if job is None:
             return None

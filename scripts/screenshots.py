@@ -216,11 +216,10 @@ def add_jobs() -> tuple[int, int]:
         ending: jobs.Ending | None = None,
         *,
         repoutils_resolved: str = "0.7.0",
-        allow_repoutils_versions: bool = False,
     ) -> Job:
         """Run the job that was just submitted."""
         lease = f"lease {Job.objects.count()}"
-        job = jobs.claim(worker, lease, allow_repoutils_versions=allow_repoutils_versions)
+        job = jobs.claim(worker, lease)
         assert job is not None
         start = now - timedelta(minutes=minutes)
         lines = [jobs.Line(i, start + timedelta(seconds=7 * i), text) for i, text in enumerate(log.splitlines())]
@@ -241,15 +240,13 @@ def add_jobs() -> tuple[int, int]:
         "website/issues/41",
         plan=True,
         review=True,
-        repoutils_source="git",
-        repoutils_ref="main",
+        repoutils_source="main",
     )
     running = run(
         mac,
         LOG,
         4,
         repoutils_resolved="a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
-        allow_repoutils_versions=True,
     )
     submit("plan-issue", "tools/issues/13")
     jobs.cancel(run(linux, LOG, 2).pk)

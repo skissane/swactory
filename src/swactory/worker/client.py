@@ -77,10 +77,9 @@ class Controller:
         """The name that the controller knows this worker by."""
         return str(self._post("heartbeat", {})["name"])
 
-    def claim(self, lease: str, *, allow_repoutils_versions: bool = False) -> dict[str, Any] | None:
+    def claim(self, lease: str) -> dict[str, Any] | None:
         """A job to run, if there is one."""
-        body: dict[str, Any] = {"lease": lease, "allow_repoutils_versions": allow_repoutils_versions}
-        job: dict[str, Any] | None = self._post("claim", body)["job"]
+        job: dict[str, Any] | None = self._post("claim", {"lease": lease})["job"]
         return job
 
     def update(

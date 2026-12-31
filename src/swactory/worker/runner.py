@@ -71,9 +71,8 @@ class Settings(NamedTuple):
 
     repoutils: Sequence[str]
     isolate: bool
+    repoutils_cache: EnvironmentCache
     timing: Timing = Timing()
-    allow_repoutils_versions: bool = False
-    repoutils_cache: EnvironmentCache | None = None
 
 
 class Runner:
@@ -136,11 +135,6 @@ class Runner:
         source = str(job.get("repoutils_source", "bundled"))
         ref = str(job.get("repoutils_ref", ""))
         cache = settings.repoutils_cache
-        if cache is None:
-            # With no cache directory, there's nowhere to install another version, nor to fall back on.
-            if source != "bundled":
-                raise process.JobError("This worker only runs its bundled repoutils.")
-            return PreparedRepoutils(list(settings.repoutils), "")
         if source == "bundled":
             return cache.prepare(source, ref, self.log, lambda: self._why_stop() is not None)
         result: list[PreparedRepoutils] = []

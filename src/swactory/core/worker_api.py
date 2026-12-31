@@ -94,9 +94,6 @@ class WorkerOut(Schema):
 
 class ClaimIn(Schema):
     lease: Lease
-    allow_repoutils_versions: bool = Field(
-        default=False, description="Whether this worker runs non-bundled repoutils versions."
-    )
 
 
 class JobOut(Schema):
@@ -158,7 +155,7 @@ def claim(request: WorkerRequest, body: ClaimIn) -> dict[str, Job | None]:
     Claiming again with the same lease gives the same job.
     """
     try:
-        return {"job": jobs.claim(request.auth, body.lease, allow_repoutils_versions=body.allow_repoutils_versions)}
+        return {"job": jobs.claim(request.auth, body.lease)}
     except jobs.LeaseError as e:
         raise HttpError(409, str(e)) from e
 

@@ -113,13 +113,10 @@ def test_claim(post: Post) -> None:
         assert json.loads(post("claim", body).content) == {"job": expected}
 
 
-def test_claim_respects_allow_repoutils_versions(post: Post) -> None:
-    custom = submit(repoutils_source="git", repoutils_ref="main")
-    bundled = submit()
-    assert json.loads(post("claim", {"lease": LEASE}).content)["job"]["id"] == bundled.pk
-    assert json.loads(post("claim", {"lease": LEASE.upper()}).content) == {"job": None}
-    claimed = json.loads(post("claim", {"lease": LEASE.upper(), "allow_repoutils_versions": True}).content)["job"]
-    assert (claimed["id"], claimed["repoutils_source"], claimed["repoutils_ref"]) == (custom.pk, "git", "main")
+def test_claim_latest_main(post: Post) -> None:
+    job = submit(repoutils_source="main")
+    claimed = json.loads(post("claim", {"lease": LEASE}).content)["job"]
+    assert (claimed["id"], claimed["repoutils_source"], claimed["repoutils_ref"]) == (job.pk, "main", "")
 
 
 def test_update_records_repoutils_resolved(post: Post, job: Job) -> None:
