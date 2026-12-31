@@ -389,7 +389,7 @@ def test_staleness_ttl_and_force_refresh(monkeypatch: pytest.MonkeyPatch, settin
         repository="owner/stale",
         default_branch="main",
         commit_count=1,
-        fetched_at=now - timedelta(minutes=10),
+        fetched_at=now - timedelta(minutes=20),
     )
 
     assert dashboard.get_snapshots([]) == {}

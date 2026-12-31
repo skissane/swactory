@@ -1,0 +1,173 @@
+<div id="dashboard-content">
+    <p class="muted dashboard-meta">
+        Last refreshed:
+        {% if last_refreshed %}
+            {% include "core/_time.html" with time=last_refreshed %}
+        {% else %}
+            Never
+        {% endif %}
+    </p>
+    {% if rows %}
+        <div class="table">
+            <table class="dashboard-table">
+                <thead>
+                    <tr>
+                        <th>Repository</th>
+                        <th>Default branch</th>
+                        <th>Checks</th>
+                        <th>Open PRs</th>
+                        <th>Open issues</th>
+                        <th>Jobs (7d)</th>
+                        <th>repoutils</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for row in rows %}
+                        <tr>
+                            <td class="repo-cell">
+                                <div class="repo-name">
+                                    <a href="{{ row.github_url }}">{{ row.name }}</a>
+                                    {% if row.snapshot and row.snapshot.is_archived %}<span class="badge badge-archived">Archived</span>{% endif %}
+                                </div>
+                                {% if row.snapshot and row.snapshot.error %}
+                                    <div class="repo-error" role="alert">{{ row.snapshot.error }}</div>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if row.snapshot and row.snapshot.commit_count is not None %}
+                                    {% if row.snapshot.default_branch %}
+                                        <div>
+                                            <code>{{ row.snapshot.default_branch }}</code>
+                                            <span class="muted">({{ row.snapshot.commit_count }} commit{{ row.snapshot.commit_count|pluralize }})</span>
+                                        </div>
+                                        {% if row.commit_sha_short or row.snapshot.latest_commit_at %}
+                                            <div class="repo-meta muted">
+                                                {% if row.commit_sha_short %}
+                                                    {% if row.commit_url %}
+                                                        <a href="{{ row.commit_url }}"><code>{{ row.commit_sha_short }}</code></a>
+                                                    {% else %}
+                                                        <code>{{ row.commit_sha_short }}</code>
+                                                    {% endif %}
+                                                {% endif %}
+                                                {% if row.snapshot.latest_commit_at %}
+                                                    {% include "core/_time.html" with time=row.snapshot.latest_commit_at %}
+                                                {% endif %}
+                                            </div>
+                                        {% endif %}
+                                    {% else %}
+                                        <span class="muted">Empty</span>
+                                    {% endif %}
+                                {% else %}
+                                    <span class="muted">—</span>
+                                {% endif %}
+                            </td>
+                            <td class="checks-cell">
+                                {% if row.checks %}
+                                    <details class="checks-details">
+                                        <summary>
+                                            <span class="checks-summary">
+                                                {% if row.check_counts.failed %}<span class="check-count check-failed">✗ {{ row.check_counts.failed }}</span>{% endif %}
+                                                {% if row.check_counts.pending %}
+                                                    <span class="check-count check-pending">⏳ {{ row.check_counts.pending }}</span>
+                                                {% endif %}
+                                                {% if row.check_counts.passed %}<span class="check-count check-passed">✓ {{ row.check_counts.passed }}</span>{% endif %}
+                                                {% if row.check_counts.neutral %}
+                                                    <span class="check-count check-neutral">○ {{ row.check_counts.neutral }}</span>
+                                                {% endif %}
+                                            </span>
+                                        </summary>
+                                        <ul class="checks-list">
+                                            {% for check in row.checks %}
+                                                <li class="check-item check-{{ check.bucket }}">
+                                                    <span class="check-icon" aria-hidden="true">
+                                                        {% if check.bucket == "failed" %}
+                                                            ✗
+                                                        {% elif check.bucket == "pending" %}
+                                                            ⏳
+                                                        {% elif check.bucket == "passed" %}
+                                                            ✓
+                                                        {% else %}
+                                                            ○
+                                                        {% endif %}
+                                                    </span>
+                                                    {% if check.url %}
+                                                        <a href="{{ check.url }}"
+                                                           target="_blank"
+                                                           rel="noopener noreferrer">{{ check.name }}</a>
+                                                    {% else %}
+                                                        <span>{{ check.name }}</span>
+                                                    {% endif %}
+                                                </li>
+                                            {% endfor %}
+                                        </ul>
+                                        {% if row.checks_truncated %}
+                                            <p class="muted checks-truncated">
+                                                Showing {{ row.checks|length }} of {{ row.snapshot.checks_total_count }} checks.
+                                            </p>
+                                        {% endif %}
+                                    </details>
+                                {% else %}
+                                    <span class="muted">—</span>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if row.snapshot and row.snapshot.open_prs is not None %}
+                                    <a href="{{ row.pulls_url }}">{{ row.snapshot.open_prs }}</a>
+                                {% else %}
+                                    <a class="muted" href="{{ row.pulls_url }}">—</a>
+                                {% endif %}
+                            </td>
+                            <td>
+                                {% if row.snapshot and row.snapshot.open_issues is not None %}
+                                    <a href="{{ row.issues_url }}">{{ row.snapshot.open_issues }}</a>
+                                {% else %}
+                                    <a class="muted" href="{{ row.issues_url }}">—</a>
+                                {% endif %}
+                            </td>
+                            <td class="jobs-cell">
+                                <div class="job-counts">
+                                    {% if row.job_counts.lost %}
+                                        <a class="badge badge-lost"
+                                           href="{{ row.lost_jobs_url }}">{{ row.job_counts.lost }} lost</a>
+                                    {% endif %}
+                                    {% if row.job_counts.running %}
+                                        <a class="job-count status-running"
+                                           href="{{ row.running_jobs_url }}">{{ row.job_counts.running }} running</a>
+                                    {% endif %}
+                                    {% if row.job_counts.queued %}
+                                        <a class="job-count status-queued"
+                                           href="{{ row.queued_jobs_url }}">{{ row.job_counts.queued }} queued</a>
+                                    {% endif %}
+                                    {% if row.job_counts.succeeded %}
+                                        <a class="job-count status-succeeded"
+                                           href="{{ row.succeeded_jobs_url }}">{{ row.job_counts.succeeded }} succeeded</a>
+                                    {% endif %}
+                                    {% if row.job_counts.failed %}
+                                        <a class="job-count status-failed"
+                                           href="{{ row.failed_jobs_url }}">{{ row.job_counts.failed }} failed</a>
+                                    {% endif %}
+                                    {% if not row.job_counts.total %}
+                                        <a class="muted" href="{{ row.jobs_url }}">0</a>
+                                    {% endif %}
+                                </div>
+                            </td>
+                            <td>
+                                {% if row.snapshot and row.snapshot.has_repoutils %}
+                                    {% if row.snapshot.repoutils_version %}
+                                        <code>{{ row.snapshot.repoutils_version }}</code>
+                                    {% else %}
+                                        <span>Yes</span>
+                                    {% endif %}
+                                {% else %}
+                                    <span class="muted">—</span>
+                                {% endif %}
+                            </td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    {% else %}
+        <p class="empty">This portfolio has no repositories yet.</p>
+    {% endif %}
+</div>
