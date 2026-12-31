@@ -50,7 +50,7 @@ compose-check:
 docker-build:
     docker build --build-arg SWACTORY_COMMIT_ID="$(git rev-parse HEAD)" -t swactory .
 
-# Start the image from docker-build as the web service, and check /healthz/ and a static file answer through the published port
+# Start the image from docker-build as the web service, and check /healthz/ and a hashed static file answer through the published port
 docker-smoke:
     #!/usr/bin/env sh
     set -eu
@@ -73,7 +73,13 @@ docker-smoke:
       fi
       sleep 1
     done
-    curl -fsS -o /dev/null "$url/static/core/app.css"
+    # The page names its stylesheet by its contents' hash, so a browser never keeps an old one.
+    css="$(curl -fsS "$url/login/" | grep -o '/static/core/app\.[0-9a-f]\{12\}\.css' | head -n 1)"
+    if [ -z "$css" ]; then
+      echo "docker-smoke: the login page doesn't name a hashed stylesheet" >&2
+      exit 1
+    fi
+    curl -fsS -o /dev/null "$url$css"
     echo "docker-smoke: OK"
 
 # Run the test suite
