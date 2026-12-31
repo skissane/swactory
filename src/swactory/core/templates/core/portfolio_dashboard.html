@@ -1,0 +1,58 @@
+{% extends "core/base.html" %}
+{% block title %}
+    {{ portfolio }} - swactory
+{% endblock title %}
+{% block content %}
+    <div class="title">
+        <div>
+            <p class="breadcrumb">
+                <a href="{% url 'portfolios' %}">Portfolios</a>
+            </p>
+            <h1>{{ portfolio }}</h1>
+        </div>
+        <div class="dashboard-actions">
+            {% if has_token and rows %}
+                <span id="dashboard-refresh-indicator"
+                      class="htmx-indicator muted"
+                      role="status">Refreshing…</span>
+                <form method="post"
+                      action="{% url 'portfolio_dashboard_refresh' portfolio.pk %}"
+                      hx-post="{% url 'portfolio_dashboard_refresh' portfolio.pk %}"
+                      hx-target="#dashboard-content"
+                      hx-swap="outerHTML"
+                      hx-indicator="#dashboard-refresh-indicator"
+                      hx-disabled-elt="#refresh-now-btn">
+                    {% csrf_token %}
+                    <input type="hidden" name="force" value="1">
+                    <button id="refresh-now-btn" type="submit">Refresh now</button>
+                </form>
+            {% endif %}
+            {% if user.is_staff %}
+                <a class="button" href="{% url 'edit_portfolio' portfolio.pk %}">Edit</a>
+            {% endif %}
+        </div>
+    </div>
+    {% if not has_token %}
+        <p class="panel dashboard-notice">
+            GitHub access is not configured, so repository metadata cannot be refreshed.
+            {% if user.is_staff %}
+                <a href="{% url 'github_token' %}">Configure GitHub access</a>.
+            {% else %}
+                Ask an administrator to configure GitHub access.
+            {% endif %}
+        </p>
+    {% endif %}
+    {% if should_auto_refresh %}
+        <form id="dashboard-auto-refresh"
+              hidden
+              hx-post="{% url 'portfolio_dashboard_refresh' portfolio.pk %}"
+              hx-trigger="load"
+              hx-target="#dashboard-content"
+              hx-swap="outerHTML"
+              hx-indicator="#dashboard-refresh-indicator"
+              hx-disabled-elt="#refresh-now-btn">
+            {% csrf_token %}
+        </form>
+    {% endif %}
+    {% include "core/_portfolio_dashboard_content.html" %}
+{% endblock content %}

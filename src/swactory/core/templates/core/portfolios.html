@@ -9,7 +9,9 @@
     {% for portfolio in portfolios %}
         <section class="panel">
             <div class="title">
-                <h2>{{ portfolio }}</h2>
+                <h2>
+                    <a href="{% url 'portfolio_dashboard' portfolio.pk %}">{{ portfolio }}</a>
+                </h2>
                 {% if user.is_staff %}
                     <a href="{% url 'edit_portfolio' portfolio.pk %}"
                        aria-label="Edit {{ portfolio }}">Edit</a>

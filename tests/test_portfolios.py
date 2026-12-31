@@ -19,9 +19,12 @@ def test_adding_and_changing_a_portfolio(admin_client: Client) -> None:
     portfolio = Portfolio.objects.get()
     assert names(portfolio) == ["a/.github", "another-org/tool", "owner/repo"]
     assert "Add a portfolio" not in admin_client.get("/jobs/new/").content.decode()
-    assert 'href="https://github.com/another-org/tool"' in admin_client.get("/portfolios/").content.decode()
+    portfolios_page = admin_client.get("/portfolios/").content.decode()
+    assert 'href="https://github.com/another-org/tool"' in portfolios_page
+    assert f'href="/portfolios/{portfolio.pk}/"' in portfolios_page
+    assert f'href="/portfolios/{portfolio.pk}/edit/"' in portfolios_page
 
-    path = f"/portfolios/{portfolio.pk}/"
+    path = f"/portfolios/{portfolio.pk}/edit/"
     assert "Repositories to remove" in admin_client.get(path).content.decode()
     kept = portfolio.repositories.get(name="owner/repo")
     removed = [portfolio.repositories.get(name=name).pk for name in ("a/.github", "another-org/tool")]
@@ -40,7 +43,9 @@ def test_another_portfolios_repository_cant_be_removed(admin_client: Client) -> 
     mine = Portfolio.objects.get()
     other = Portfolio.objects.create(name="Other")
     other.repositories.create(name="owner/other")
-    response = admin_client.post(f"/portfolios/{other.pk}/", {"name": "Other", "remove": [mine.repositories.get().pk]})
+    response = admin_client.post(
+        f"/portfolios/{other.pk}/edit/", {"name": "Other", "remove": [mine.repositories.get().pk]}
+    )
     assert "is not one of the available choices" in response.content.decode()
     assert names(mine) == ["owner/repo"]
 
@@ -78,7 +83,7 @@ def test_only_staff_can_change_portfolios(client: Client) -> None:
     assert "New portfolio" not in page
     portfolio = Portfolio.objects.get()
     assert client.get("/portfolios/new/").status_code == 403
-    assert client.post(f"/portfolios/{portfolio.pk}/", {"name": "x", "add": "a/b"}).status_code == 403
+    assert client.post(f"/portfolios/{portfolio.pk}/edit/", {"name": "x", "add": "a/b"}).status_code == 403
     assert client.post(f"/portfolios/{portfolio.pk}/delete/").status_code == 403
     assert names(portfolio) == ["owner/repo"]
 

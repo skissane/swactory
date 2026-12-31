@@ -5,7 +5,7 @@ from django.contrib.auth.views import LoginView
 from django.urls import URLPattern, URLResolver, path
 
 from swactory.api import api
-from swactory.core import upgrade_views, views
+from swactory.core import dashboard_views, upgrade_views, views
 from swactory.core.health import healthz
 
 urlpatterns: list[URLPattern | URLResolver] = [
@@ -17,7 +17,13 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path("jobs/<int:job_id>/updates/<str:status>/<int:start>/", views.job_updates, name="job_updates"),
     path("portfolios/", views.portfolios, name="portfolios"),
     path("portfolios/new/", views.edit_portfolio, name="new_portfolio"),
-    path("portfolios/<int:portfolio_id>/", views.edit_portfolio, name="edit_portfolio"),
+    path("portfolios/<int:portfolio_id>/", dashboard_views.portfolio_dashboard, name="portfolio_dashboard"),
+    path("portfolios/<int:portfolio_id>/edit/", views.edit_portfolio, name="edit_portfolio"),
+    path(
+        "portfolios/<int:portfolio_id>/refresh/",
+        dashboard_views.portfolio_dashboard_refresh,
+        name="portfolio_dashboard_refresh",
+    ),
     path("portfolios/<int:portfolio_id>/delete/", views.delete_portfolio, name="delete_portfolio"),
     path("github/", views.github_token, name="github_token"),
     path("github/sign-in/", views.github_sign_in, name="github_sign_in"),

@@ -4,19 +4,23 @@ import logging
 import re
 import tomllib
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Q
+from django.urls import reverse
 from django.utils import timezone
 
-from swactory.core import github
-from swactory.core.models import RepositorySnapshot
+from swactory.core import github, jobs
+from swactory.core.models import CheckCounts, Job, RepositorySnapshot
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TTL = timedelta(minutes=5)
+DEFAULT_TTL = timedelta(minutes=15)
+DEFAULT_JOB_WINDOW = timedelta(days=7)
 BATCH_SIZE = 12
 REFRESH_LOCK_TIMEOUT = timedelta(seconds=60)
 
@@ -401,3 +405,159 @@ def refresh_snapshots(
             _refresh_chunk(candidates[start:], force=force, ttl=ttl, error=str(exc))
             break
     return get_snapshots(normalized)
+
+
+@dataclass(frozen=True)
+class JobCounts:
+    """Live Swactory job counts for one repository."""
+
+    running: int = 0
+    queued: int = 0
+    lost: int = 0
+    succeeded: int = 0
+    failed: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.running + self.queued + self.lost + self.succeeded + self.failed
+
+
+@dataclass(frozen=True)
+class CheckEntry:
+    """One normalized commit check ready for template rendering."""
+
+    name: str
+    status: str
+    conclusion: str
+    bucket: str
+    url: str
+
+
+@dataclass(frozen=True)
+class RepositoryRow:
+    """View-ready data for one repository on a portfolio dashboard."""
+
+    name: str
+    github_url: str
+    pulls_url: str
+    issues_url: str
+    snapshot: RepositorySnapshot | None
+    commit_url: str
+    commit_sha_short: str
+    check_counts: CheckCounts
+    checks: list[CheckEntry]
+    checks_truncated: bool
+    job_counts: JobCounts
+    jobs_url: str
+    running_jobs_url: str
+    queued_jobs_url: str
+    lost_jobs_url: str
+    succeeded_jobs_url: str
+    failed_jobs_url: str
+
+
+def _https_url(value: Any) -> str:
+    """Return value if it is an https:// URL, otherwise empty string."""
+    if isinstance(value, str) and value.startswith("https://"):
+        return value
+    return ""
+
+
+def _build_check_entries(snapshot: RepositorySnapshot) -> list[CheckEntry]:
+    """Convert a snapshot's stored checks JSON into validated CheckEntry objects."""
+    return [
+        CheckEntry(
+            name=str(raw.get("name") or ""),
+            status=str(raw.get("status") or ""),
+            conclusion=str(raw.get("conclusion") or ""),
+            bucket=str(raw.get("bucket") or "neutral"),
+            url=_https_url(raw.get("url")),
+        )
+        for raw in snapshot.checks
+    ]
+
+
+def _filtered_jobs_url(base_url: str, repository: str, *statuses: str) -> str:
+    """Build a Jobs list URL filtered by repository and optional statuses."""
+    params: list[tuple[str, str]] = [("repository", repository)]
+    params.extend(("status", status) for status in statuses)
+    return f"{base_url}?{urlencode(params)}"
+
+
+def get_job_counts(repositories: Iterable[str], *, window: timedelta = DEFAULT_JOB_WINDOW) -> dict[str, JobCounts]:
+    """Aggregate live Swactory job counts for the given repositories in a single query."""
+    normalized = _normalize(repositories)
+    if not normalized:
+        return {}
+    jobs.expire_leases()
+    cutoff = timezone.now() - window
+    rows = (
+        Job.objects.filter(repository__in=normalized)
+        .values("repository")
+        .annotate(
+            running=Count("id", filter=Q(status__in=[Job.Status.RUNNING, Job.Status.CANCELLING])),
+            queued=Count("id", filter=Q(status=Job.Status.QUEUED)),
+            lost=Count("id", filter=Q(status=Job.Status.LOST)),
+            succeeded=Count("id", filter=Q(status=Job.Status.SUCCEEDED, finished_at__gte=cutoff)),
+            failed=Count("id", filter=Q(status=Job.Status.FAILED, finished_at__gte=cutoff)),
+        )
+    )
+    return {
+        row["repository"]: JobCounts(
+            running=row["running"],
+            queued=row["queued"],
+            lost=row["lost"],
+            succeeded=row["succeeded"],
+            failed=row["failed"],
+        )
+        for row in rows
+    }
+
+
+def build_portfolio_rows(
+    repo_names: list[str],
+    snapshots: dict[str, RepositorySnapshot],
+    job_counts: dict[str, JobCounts],
+) -> tuple[list[RepositoryRow], datetime | None]:
+    """Assemble view-ready rows for a portfolio and the most recent snapshot timestamp."""
+    jobs_base = reverse("index")
+    rows: list[RepositoryRow] = []
+    last_refreshed: datetime | None = None
+    for name in repo_names:
+        key = name.strip().lower()
+        snapshot = snapshots.get(key)
+        if (
+            snapshot is not None
+            and snapshot.fetched_at is not None
+            and (last_refreshed is None or snapshot.fetched_at > last_refreshed)
+        ):
+            last_refreshed = snapshot.fetched_at
+        checks = _build_check_entries(snapshot) if snapshot is not None else []
+        check_counts = snapshot.check_counts if snapshot is not None else CheckCounts()
+        checks_truncated = snapshot is not None and snapshot.checks_total_count > len(checks)
+        commit_url = _https_url(snapshot.latest_commit_url) if snapshot is not None else ""
+        commit_sha_short = snapshot.latest_commit_sha[:7] if snapshot is not None else ""
+        counts = job_counts.get(key, JobCounts())
+        github_url = f"https://github.com/{key}"
+        rows.append(
+            RepositoryRow(
+                name=key,
+                github_url=github_url,
+                pulls_url=f"{github_url}/pulls",
+                issues_url=f"{github_url}/issues",
+                snapshot=snapshot,
+                commit_url=commit_url,
+                commit_sha_short=commit_sha_short,
+                check_counts=check_counts,
+                checks=checks,
+                checks_truncated=checks_truncated,
+                job_counts=counts,
+                jobs_url=_filtered_jobs_url(jobs_base, key),
+                running_jobs_url=_filtered_jobs_url(jobs_base, key, Job.Status.RUNNING, Job.Status.CANCELLING),
+                queued_jobs_url=_filtered_jobs_url(jobs_base, key, Job.Status.QUEUED),
+                lost_jobs_url=_filtered_jobs_url(jobs_base, key, Job.Status.LOST),
+                succeeded_jobs_url=_filtered_jobs_url(jobs_base, key, Job.Status.SUCCEEDED),
+                failed_jobs_url=_filtered_jobs_url(jobs_base, key, Job.Status.FAILED),
+            )
+        )
+    return rows, last_refreshed

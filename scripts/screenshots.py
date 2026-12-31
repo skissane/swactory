@@ -37,7 +37,7 @@ SERVER = """\
 import sys
 from datetime import UTC, datetime
 from django.core.management import execute_from_command_line
-from swactory.core import github
+from swactory.core import dashboard, github
 info = github.TokenInfo(
     login="simon",
     name="Simon",
@@ -51,6 +51,7 @@ github.token_info = lambda: info
 sign_in = github.SignIn("only-for-the-screenshots", "WDJB-MJHT", "https://github.com/login/device", 900, 3600)
 github.start_sign_in = lambda: sign_in
 github.finish_sign_in = lambda device_code, interval: github.Wait(interval)
+dashboard.refresh_snapshots = lambda repositories, **kwargs: dashboard.get_snapshots(repositories)
 execute_from_command_line(["manage.py", *sys.argv[1:]])
 """
 
@@ -62,7 +63,15 @@ def add_jobs() -> tuple[int, int]:
     from django.utils import timezone  # noqa: PLC0415
 
     from swactory.core import jobs  # noqa: PLC0415
-    from swactory.core.models import GitHubLogin, Job, Portfolio, PortfolioRepository, UpdateCheck, Worker  # noqa: PLC0415
+    from swactory.core.models import (  # noqa: PLC0415
+        GitHubLogin,
+        Job,
+        Portfolio,
+        PortfolioRepository,
+        RepositorySnapshot,
+        UpdateCheck,
+        Worker,
+    )
 
     user = User.objects.create_superuser("simon", password=PASSWORD)
     GitHubLogin.objects.create(token="gho_only-for-the-screenshots", signed_in_by=user)
@@ -97,6 +106,98 @@ def add_jobs() -> tuple[int, int]:
         portfolio = Portfolio.objects.create(name=name)
         for repository in repositories:
             PortfolioRepository.objects.create(portfolio=portfolio, name=repository)
+    fetched = now - timedelta(minutes=2)
+    RepositorySnapshot.objects.create(
+        repository="owner/website",
+        default_branch="main",
+        commit_count=142,
+        latest_commit_sha="a1b2c3d" + "0" * 33,
+        latest_commit_url=f"https://github.com/owner/website/commit/{'a1b2c3d' + '0' * 33}",
+        latest_commit_at=now - timedelta(hours=3),
+        checks_state="PENDING",
+        checks=[
+            {
+                "name": "ci / lint",
+                "kind": "check_run",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "bucket": "passed",
+                "url": "https://github.com/owner/website/runs/101",
+            },
+            {
+                "name": "ci / test",
+                "kind": "check_run",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "bucket": "passed",
+                "url": "https://github.com/owner/website/runs/102",
+            },
+            {
+                "name": "ci / screenshots",
+                "kind": "check_run",
+                "status": "IN_PROGRESS",
+                "conclusion": "",
+                "bucket": "pending",
+                "url": "https://github.com/owner/website/runs/103",
+            },
+        ],
+        checks_total_count=3,
+        open_prs=2,
+        open_issues=9,
+        has_repoutils=True,
+        repoutils_version="0.7.0",
+        fetched_at=fetched,
+    )
+    RepositorySnapshot.objects.create(
+        repository="owner/tools",
+        default_branch="main",
+        commit_count=68,
+        latest_commit_sha="9f8e7d6" + "0" * 33,
+        latest_commit_url=f"https://github.com/owner/tools/commit/{'9f8e7d6' + '0' * 33}",
+        latest_commit_at=now - timedelta(days=1),
+        checks_state="FAILURE",
+        checks=[
+            {
+                "name": "ci / test",
+                "kind": "check_run",
+                "status": "COMPLETED",
+                "conclusion": "FAILURE",
+                "bucket": "failed",
+                "url": "https://github.com/owner/tools/runs/201",
+            },
+            {
+                "name": "ci / lint",
+                "kind": "check_run",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "bucket": "passed",
+                "url": "https://github.com/owner/tools/runs/202",
+            },
+        ],
+        checks_total_count=2,
+        open_prs=1,
+        open_issues=4,
+        has_repoutils=True,
+        repoutils_version="0.7.0",
+        fetched_at=fetched,
+    )
+    RepositorySnapshot.objects.create(
+        repository="partner/payments",
+        is_archived=True,
+        default_branch="main",
+        commit_count=310,
+        latest_commit_sha="1234567" + "0" * 33,
+        latest_commit_url=f"https://github.com/partner/payments/commit/{'1234567' + '0' * 33}",
+        latest_commit_at=now - timedelta(days=180),
+        checks_state="",
+        checks=[],
+        checks_total_count=0,
+        open_prs=0,
+        open_issues=0,
+        has_repoutils=False,
+        repoutils_version="",
+        fetched_at=fetched,
+    )
     mac = Worker.objects.create(name="mac-mini", last_seen_at=now)
     linux = Worker.objects.create(name="linux-box", last_seen_at=now)
     Worker.objects.create(name="old-laptop", last_seen_at=now - timedelta(days=9), enabled=False)
@@ -178,6 +279,10 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     save("07-portfolios")
     page.get_by_label("Edit Shop").click()
     save("08-edit-portfolio")
+    page.goto(f"{url}/portfolios/")
+    page.get_by_role("link", name="Shop").click()
+    page.locator(".dashboard-table").wait_for()
+    save("16-portfolio-dashboard")
     page.goto(f"{url}/github/")
     save("09-github")
     page.get_by_role("button", name="Sign out").click()
