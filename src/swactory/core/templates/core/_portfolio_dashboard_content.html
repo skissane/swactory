@@ -22,7 +22,7 @@
                     </tr>
                 </thead>
                 <tbody>
-                    {% for row in rows %}
+                    {% for row, repository in rows %}
                         <tr>
                             <td class="repo-cell">
                                 <div class="repo-name">
@@ -161,6 +161,19 @@
                                 {% else %}
                                     <span class="muted">—</span>
                                 {% endif %}
+                            </td>
+                        </tr>
+                        <tr>
+                            <td colspan="7" class="open-items">
+                                <details hx-post="{% url 'repository_open_items' portfolio.pk repository.pk %}"
+                                         hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'
+                                         hx-trigger="toggle once"
+                                         hx-target="find .item-pages">
+                                    <summary aria-label="Open PRs and issues for {{ row.name }}">Open PRs and issues</summary>
+                                    <div class="item-pages" aria-live="polite">
+                                        <span class="htmx-indicator">Loading…</span>
+                                    </div>
+                                </details>
                             </td>
                         </tr>
                     {% endfor %}

@@ -1,0 +1,45 @@
+{% if cache.error %}
+    <p role="alert" class="repo-error">
+        {{ cache.error }}
+        {% if cache.fetched_at %}Showing cached results.{% endif %}
+    </p>
+{% endif %}
+{% if cache.refreshing_since or cache.error %}
+    <button type="button"
+            hx-post="{{ request.path }}"
+            hx-target="closest .item-pages">Reload items</button>
+    {% if cache.refreshing_since %}<span role="status">Refresh in progress…</span>{% endif %}
+{% endif %}
+{% for section in sections %}
+    <section>
+        <h3>{{ section.title }}</h3>
+        {% for item in section.items %}
+            <div class="open-item">
+                <div>
+                    <a href="{{ item.url }}">#{{ item.number }} {{ item.title }}</a>
+                    {% if section.pull %}
+                        {% if item.draft %}<span class="badge">Draft</span>{% endif %}
+                        <span class="muted">{{ item.checks|default:"No checks"|capfirst }}</span>
+                    {% endif %}
+                    {% for label in item.labels %}<span class="badge">{{ label }}</span>{% endfor %}
+                </div>
+                <div class="dashboard-actions">
+                    {% for label, url in item.actions %}<a class="button" href="{{ url }}">{{ label }}</a>{% endfor %}
+                </div>
+            </div>
+        {% empty %}
+            <p class="muted">No {{ section.title|lower }}.</p>
+        {% endfor %}
+        {% if section.cursor %}
+            <form hx-post="{{ request.path }}"
+                  hx-target="closest .item-pages"
+                  hx-disabled-elt="find button">
+                <input type="hidden" name="section" value="{{ section.key }}">
+                <input type="hidden" name="version" value="{{ section.version }}">
+                Showing {{ section.items|length }} of {{ section.total }}
+                <button type="submit">Load more {{ section.title|lower }}</button>
+                <span class="htmx-indicator">Loading…</span>
+            </form>
+        {% endif %}
+    </section>
+{% endfor %}

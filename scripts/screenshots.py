@@ -71,6 +71,7 @@ def add_jobs() -> tuple[int, int]:
         Job,
         Portfolio,
         PortfolioRepository,
+        RepositoryOpenItems,
         RepositorySnapshot,
         UpdateCheck,
         Worker,
@@ -109,6 +110,28 @@ def add_jobs() -> tuple[int, int]:
         portfolio = Portfolio.objects.create(name=name)
         for repository in repositories:
             PortfolioRepository.objects.create(portfolio=portfolio, name=repository)
+    RepositoryOpenItems.objects.create(
+        repository="owner/website",
+        fetched_at=now,
+        pages={
+            "pullRequests": {
+                "items": [
+                    {"number": 82, "title": "Show delivery dates at checkout", "draft": True, "checks": "PENDING"},
+                    {"number": 79, "title": "Update translations", "checks": "SUCCESS"},
+                ],
+            },
+            "issues": {
+                "items": [
+                    {
+                        "number": 81,
+                        "title": "Keep the shopping basket when a customer signs in from the checkout page",
+                        "labels": ["bug", "checkout"],
+                    },
+                    {"number": 76, "title": "Add a link to the returns policy"},
+                ],
+            },
+        },
+    )
     fetched = now - timedelta(minutes=2)
     RepositorySnapshot.objects.create(
         repository="owner/website",
@@ -146,7 +169,7 @@ def add_jobs() -> tuple[int, int]:
         ],
         checks_total_count=3,
         open_prs=2,
-        open_issues=9,
+        open_issues=2,
         has_repoutils=True,
         repoutils_version="0.7.0",
         fetched_at=fetched,
@@ -283,6 +306,14 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     page.get_by_role("link", name="Shop", exact=True).click()
     page.locator(".dashboard-table").wait_for()
     save("16-portfolio-dashboard")
+    page.get_by_role("button", name="Refresh now").click()
+    page.locator("#refresh-now-btn:enabled").wait_for()
+    page.get_by_label("Open PRs and issues for owner/website").press("Enter")
+    page.get_by_text("Show delivery dates", exact=False).wait_for()
+    save("18-open-items")
+    page.set_viewport_size({"width": 390, "height": 800})
+    save("19-open-items-phone")
+    page.set_viewport_size({"width": 1200, "height": 800})
     page.goto(f"{url}/portfolios/settings/")
     save("17-dashboard-settings")
     page.goto(f"{url}/github/")
