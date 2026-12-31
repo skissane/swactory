@@ -5,13 +5,19 @@
         <h1>Jobs</h1>
         <a class="button primary" href="{% url 'new_job' %}">New job</a>
     </div>
-    {% if has_filters %}
-        <div class="filters" aria-label="Active filters">
-            <span class="muted">Filtered by:</span>
-            {% if repository %}<code>{{ repository }}</code>{% endif %}
-            {% for status in statuses %}
-                <span class="status status-{{ status.value }}">{{ status.label }}</span>
-            {% endfor %}
+    {% if has_filters or ignored_statuses %}
+        <div class="filters">
+            {% if has_filters %}
+                <span class="muted">Filtered by:</span>
+                {% if repository %}<code>{{ repository }}</code>{% endif %}
+                {% for status in statuses %}
+                    <span class="status status-{{ status.value }}">{{ status.label }}</span>
+                {% endfor %}
+            {% endif %}
+            {% if ignored_statuses %}
+                <span class="muted">Ignored unknown status{{ ignored_statuses|length|pluralize:"es" }}:</span>
+                {% for status in ignored_statuses %}<code>{{ status }}</code>{% endfor %}
+            {% endif %}
             <a class="clear" href="{% url 'index' %}">Clear</a>
         </div>
     {% endif %}

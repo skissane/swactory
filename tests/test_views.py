@@ -153,15 +153,24 @@ def test_filtering_the_list_of_jobs_by_repository_and_status(client: Client, wor
 def test_filtering_the_list_of_jobs_handles_invalid_and_empty_filters(client: Client) -> None:
     queued = submit()
 
-    for query in ("/?status=bogus", "/?repository=%20&status=%20"):
-        html = page(client, query)
-        assert f'href="/jobs/{queued.pk}/"' in html
-        assert 'class="filters"' not in html
-        assert next_update(html) == "?page=1"
-
-    html = page(client, "/?status=queued,bogus")
+    html = page(client, "/?repository=%20&status=%20")
     assert f'href="/jobs/{queued.pk}/"' in html
-    assert "bogus" not in html
+    assert 'class="filters"' not in html
+    assert next_update(html) == "?page=1"
+
+    html = page(client, "/?status=bogus")
+    assert f'href="/jobs/{queued.pk}/"' in html
+    assert "Filtered by:" not in html
+    assert "Ignored unknown status:</span>" in html
+    assert "<code>bogus</code>" in html
+    assert next_update(html) == "?page=1"
+
+    html = page(client, "/?status=queued,bogus,%3Cb%3E&status=bogus")
+    assert f'href="/jobs/{queued.pk}/"' in html
+    assert "Filtered by:" in html
+    assert "Ignored unknown statuses:</span>" in html
+    assert html.count("<code>bogus</code>") == 1
+    assert "<code>&lt;b&gt;</code>" in html
     assert next_update(html) == "?status=queued&amp;page=1"
 
     html = page(client, "/?repository=other/missing")

@@ -39,16 +39,15 @@ class LogoutView(auth_views.LogoutView):
 _JOB_STATUSES = {choice.value: choice for choice in Job.Status}
 
 
-def _parse_statuses(raw_values: list[str]) -> list[Job.Status]:
-    """Valid job statuses from repeated or comma-separated query values, deduplicated in order."""
-    return list(
-        dict.fromkeys(
-            status
-            for raw in raw_values
-            for part in raw.split(",")
-            if (status := _JOB_STATUSES.get(part.strip().lower())) is not None
-        )
-    )
+def _parse_statuses(raw_values: list[str]) -> tuple[list[Job.Status], list[str]]:
+    """Job statuses from repeated or comma-separated query values, and the unknown values ignored.
+
+    Both are deduplicated in order, and blank values are dropped.
+    """
+    parts = dict.fromkeys(part.strip() for raw in raw_values for part in raw.split(","))
+    parts.pop("", None)
+    statuses = dict.fromkeys(_JOB_STATUSES[part.lower()] for part in parts if part.lower() in _JOB_STATUSES)
+    return list(statuses), [part for part in parts if part.lower() not in _JOB_STATUSES]
 
 
 def _jobs_query(repository: str, statuses: list[Job.Status], *, page: int) -> str:
@@ -66,7 +65,7 @@ def index(request: HttpRequest) -> HttpResponse:
     """The home page, which lists the jobs."""
     jobs.expire_leases()
     repository = request.GET.get("repository", "").strip().lower()
-    statuses = _parse_statuses(request.GET.getlist("status"))
+    statuses, ignored_statuses = _parse_statuses(request.GET.getlist("status"))
     found = Job.objects.select_related("worker", "requested_by").defer("result")
     if repository:
         found = found.filter(repository=repository)
@@ -80,6 +79,7 @@ def index(request: HttpRequest) -> HttpResponse:
             "page": page,
             "repository": repository,
             "statuses": statuses,
+            "ignored_statuses": ignored_statuses,
             "has_filters": bool(repository or statuses),
             "poll_url": _jobs_query(repository, statuses, page=page.number),
             "prev_url": _jobs_query(repository, statuses, page=page.previous_page_number())

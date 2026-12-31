@@ -89,6 +89,7 @@ tbody tr { border-top: 1px solid var(--line); }
     background: var(--panel);
 }
 .filters .clear { margin-left: auto; }
+.filters code { overflow-wrap: anywhere; }
 
 .status { font-weight: 600; }
 .status::before { content: "●"; margin-right: .4em; font-size: .75em; vertical-align: .1em; }
