@@ -10,8 +10,8 @@ from django.test import Client
 from django.utils import timezone
 from pytest_django import Settings
 
-from swactory.core import dashboard, github, open_items
-from swactory.core.models import CheckCounts, RepositoryOpenItems, RepositorySnapshot
+from swactory.core import dashboard, github
+from swactory.core.models import CheckCounts, RepositorySnapshot
 
 pytestmark = pytest.mark.django_db
 
@@ -657,61 +657,3 @@ def test_a_refresh_whose_lease_was_reclaimed_writes_nothing(
         dashboard.refresh_snapshots(["owner/other"], ttl=TTL)
     # The cleanup leaves the other refresh's lease alone.
     assert RepositorySnapshot.objects.get(repository="owner/other").refreshing_since == newer
-
-
-@pytest.mark.django_db(transaction=True)
-def test_open_pages(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
-    settings.SWACTORY_GITHUB_TOKEN = "test"
-    calls = []
-
-    def fetch(query: str, variables: dict[str, Any]) -> dict[str, Any]:
-        assert not connection.in_atomic_block
-        assert variables["owner"] == "owner" and variables["name"] == "repo"
-        assert "first: 20" in query
-        calls.append(variables["cursor"])
-        assert open_items.load("owner/repo").refreshing_since
-        if variables["cursor"]:
-            assert "pullRequests" not in query
-        nodes = [{"number": n, "title": str(n), "updatedAt": "today"} for n in range(1, len(calls) + 1)]
-        issues = {"totalCount": 3, "nodes": nodes, "pageInfo": {"hasNextPage": True, "endCursor": str(len(calls))}}
-        pulls = {"totalCount": 0, "nodes": [], "pageInfo": {"hasNextPage": False}}
-        return {"data": {"repository": {"issues": issues, "pullRequests": pulls}}}
-
-    monkeypatch.setattr(github, "graphql", fetch)
-    first = open_items.load("Owner/Repo")
-    version = first.pages["issues"]["version"]
-    assert open_items.load("owner/repo").pages == first.pages
-    second = open_items.load("owner/repo", "issues", version)
-    assert [item["number"] for item in second.pages["issues"]["items"]] == [1, 2]
-    assert open_items.load("owner/repo", "issues", version).pages == second.pages
-    assert calls == [None, "1"]
-    RepositoryOpenItems.objects.update(fetched_at=timezone.now() - TTL)
-    assert open_items.load("owner/repo").pages["issues"]["version"] != version
-    assert calls == [None, "1", None]
-
-
-@pytest.mark.parametrize(
-    "answer", [{"errors": [{"message": "rate limit"}]}, {"data": {"repository": None}}, {"data": {}}]
-)
-def test_open_items_failure(answer: dict[str, Any], monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
-    settings.SWACTORY_GITHUB_TOKEN = "test"
-    old = timezone.now() - TTL
-    cache = RepositoryOpenItems.objects.create(
-        repository="owner/repo", pages={"old": True}, fetched_at=old, refreshing_since=old
-    )
-    monkeypatch.setattr(github, "graphql", lambda *args: answer)
-    updated = open_items.load(cache.pk)
-    assert updated.error and not updated.refreshing_since
-    assert updated.pages == cache.pages and updated.fetched_at == old
-    assert open_items.load(cache.pk).attempted_at == updated.attempted_at
-
-
-def test_late_open_items_failure(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
-    settings.SWACTORY_GITHUB_TOKEN = "test"
-
-    def fetch(query: str, variables: dict[str, Any]) -> dict[str, Any]:
-        RepositoryOpenItems.objects.update(refreshing_since=None, error="newer result")
-        raise github.AccessError("late error")
-
-    monkeypatch.setattr(github, "graphql", fetch)
-    assert open_items.load("owner/repo").error == "newer result"

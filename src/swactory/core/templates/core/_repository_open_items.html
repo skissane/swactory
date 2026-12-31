@@ -19,7 +19,7 @@
                     <a href="{{ item.url }}">#{{ item.number }} {{ item.title }}</a>
                     {% if section.pull %}
                         {% if item.draft %}<span class="badge">Draft</span>{% endif %}
-                        <span class="muted">{{ item.checks|default:"No checks"|capfirst }}</span>
+                        <span class="muted">{{ item.checks|default:"No checks"|lower|capfirst }}</span>
                     {% endif %}
                     {% for label in item.labels %}<span class="badge">{{ label }}</span>{% endfor %}
                 </div>
@@ -30,6 +30,7 @@
         {% empty %}
             <p class="muted">No {{ section.title|lower }}.</p>
         {% endfor %}
+        {% if section.error %}<p role="alert" class="repo-error">{{ section.error }}</p>{% endif %}
         {% if section.cursor %}
             <form hx-post="{{ request.path }}"
                   hx-target="closest .item-pages"

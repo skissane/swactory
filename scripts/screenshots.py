@@ -306,9 +306,17 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     page.get_by_role("link", name="Shop", exact=True).click()
     page.locator(".dashboard-table").wait_for()
     save("16-portfolio-dashboard")
-    page.get_by_role("button", name="Refresh now").click()
-    page.locator("#refresh-now-btn:enabled").wait_for()
-    page.get_by_label("Open PRs and issues for owner/website").press("Enter")
+    # htmx has set up the refreshed table once it has settled, which is after the button is enabled again.
+    with page.expect_event("console", lambda message: message.text == "settled"):
+        page.evaluate("document.body.addEventListener('htmx:afterSettle', () => console.log('settled'), {once: true})")
+        page.get_by_role("button", name="Refresh now").click()
+    disclosure = page.get_by_label("Open PRs and issues for owner/website")
+    # A first load that fails can be retried by closing and reopening the disclosure.
+    page.route("**/open-items/", lambda route: route.fulfill(status=500), times=1)
+    disclosure.press("Enter")
+    page.get_by_text("Couldn't load the items", exact=False).wait_for()
+    disclosure.press("Enter")
+    disclosure.press("Enter")
     page.get_by_text("Show delivery dates", exact=False).wait_for()
     save("18-open-items")
     page.set_viewport_size({"width": 390, "height": 800})

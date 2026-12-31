@@ -97,10 +97,12 @@ def load(name: str, section: str = "", version: str = "") -> RepositoryOpenItems
     now = timezone.now()
     if cache.refreshing_since and cache.refreshing_since > now - REFRESH_LOCK_TIMEOUT:
         return cache
-    if cache.error and cache.attempted_at and cache.attempted_at > now - timedelta(minutes=1):
+    page = cache.pages.get(section) if section else None
+    failed = cache.error or (page or {}).get("error")
+    if failed and cache.attempted_at and cache.attempted_at > now - timedelta(minutes=1):
         return cache
     if cache.fetched_at and cache.fetched_at > now - ttl and not cache.refreshing_since:
-        page = cache.pages.get(section)
+        # A failed next page is kept on its page, so fresh pages are served and the page can be retried.
         if not section and not cache.error:
             return cache
         if section and (not page or not page["cursor"] or page["version"] != version):
@@ -115,14 +117,20 @@ def load(name: str, section: str = "", version: str = "") -> RepositoryOpenItems
     ):
         return rows.get()
     updates: dict[str, Any] = {"refreshing_since": None, "error": ""}
+    error = ""
     try:
         updates["pages"] = _fetch(cache, section, now.isoformat())
         if not section:
             updates["fetched_at"] = timezone.now()
     except github.AccessError as exc:
-        updates["error"] = str(exc)
+        error = str(exc)
     except KeyError, TypeError, ValueError, IndexError, AttributeError:
-        updates["error"] = "Incomplete response from GitHub."
+        error = "Incomplete response from GitHub."
+    if error and section:
+        del updates["error"]
+        updates["pages"] = {**cache.pages, section: {**cache.pages[section], "error": error}}
+    elif error:
+        updates["error"] = error
     rows.filter(refreshing_since=now).update(**updates)
     return rows.get()
 

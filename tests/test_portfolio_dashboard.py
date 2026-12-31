@@ -416,7 +416,7 @@ def test_open_items_fragment(admin_client: Client, monkeypatch: pytest.MonkeyPat
     }
     monkeypatch.setattr(github, "graphql", lambda *args: {"data": {"repository": data}})
     html = admin_client.post(url).content.decode()
-    assert "Draft" in html and "SUCCESS" in html
+    assert "Draft" in html and "Success" in html
     assert "#4 &lt;script&gt;" in html and "&lt;b&gt;" in html
     assert "Showing 1 of 21" in html
     for command, path in [("review-pr", "pull/5"), ("plan-issue", "issues/4"), ("implement-issue", "issues/4")]:
@@ -426,6 +426,13 @@ def test_open_items_fragment(admin_client: Client, monkeypatch: pytest.MonkeyPat
             in html
         )
     assert not Job.objects.exists()
+
+    # A failed next page keeps the pages already shown, and its button retries it.
+    version = RepositoryOpenItems.objects.get().pages["issues"]["version"]
+    monkeypatch.setattr(github, "graphql", lambda *args: {"errors": [{"message": "<limited>"}]})
+    failed = admin_client.post(url, {"section": "issues", "version": version}).content.decode()
+    assert "&lt;limited&gt;" in failed and "#4 &lt;script&gt;" in failed and "Load more open issues" in failed
+    assert "Reload items" not in failed
 
 
 def test_shared_empty_items_and_stale_warning(
