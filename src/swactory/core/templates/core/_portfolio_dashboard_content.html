@@ -34,7 +34,7 @@
                                 {% endif %}
                             </td>
                             <td>
-                                {% if row.snapshot and row.snapshot.fetched_at is not None %}
+                                {% if row.snapshot and row.snapshot.commit_count is not None %}
                                     {% if row.snapshot.default_branch %}
                                         <div>
                                             <code>{{ row.snapshot.default_branch }}</code>
@@ -64,15 +64,17 @@
                             <td class="checks-cell">
                                 {% if row.checks %}
                                     <details class="checks-details">
-                                        <summary class="checks-summary">
-                                            {% if row.check_counts.failed %}<span class="check-count check-failed">✗ {{ row.check_counts.failed }}</span>{% endif %}
-                                            {% if row.check_counts.pending %}
-                                                <span class="check-count check-pending">⏳ {{ row.check_counts.pending }}</span>
-                                            {% endif %}
-                                            {% if row.check_counts.passed %}<span class="check-count check-passed">✓ {{ row.check_counts.passed }}</span>{% endif %}
-                                            {% if row.check_counts.neutral %}
-                                                <span class="check-count check-neutral">○ {{ row.check_counts.neutral }}</span>
-                                            {% endif %}
+                                        <summary>
+                                            <span class="checks-summary">
+                                                {% if row.check_counts.failed %}<span class="check-count check-failed">✗ {{ row.check_counts.failed }}</span>{% endif %}
+                                                {% if row.check_counts.pending %}
+                                                    <span class="check-count check-pending">⏳ {{ row.check_counts.pending }}</span>
+                                                {% endif %}
+                                                {% if row.check_counts.passed %}<span class="check-count check-passed">✓ {{ row.check_counts.passed }}</span>{% endif %}
+                                                {% if row.check_counts.neutral %}
+                                                    <span class="check-count check-neutral">○ {{ row.check_counts.neutral }}</span>
+                                                {% endif %}
+                                            </span>
                                         </summary>
                                         <ul class="checks-list">
                                             {% for check in row.checks %}

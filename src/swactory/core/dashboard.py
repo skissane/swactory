@@ -463,6 +463,14 @@ def _https_url(value: Any) -> str:
     return ""
 
 
+CHECK_BUCKETS = frozenset({"passed", "failed", "pending", "neutral"})
+
+
+def _bucket(value: Any) -> str:
+    """Return value if it is a known check bucket, so that nothing else reaches a class name."""
+    return value if value in CHECK_BUCKETS else "neutral"
+
+
 def _build_check_entries(snapshot: RepositorySnapshot) -> list[CheckEntry]:
     """Convert a snapshot's stored checks JSON into validated CheckEntry objects."""
     return [
@@ -470,7 +478,7 @@ def _build_check_entries(snapshot: RepositorySnapshot) -> list[CheckEntry]:
             name=str(raw.get("name") or ""),
             status=str(raw.get("status") or ""),
             conclusion=str(raw.get("conclusion") or ""),
-            bucket=str(raw.get("bucket") or "neutral"),
+            bucket=_bucket(raw.get("bucket")),
             url=_https_url(raw.get("url")),
         )
         for raw in snapshot.checks

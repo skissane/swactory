@@ -177,7 +177,8 @@ button:disabled { opacity: .6; cursor: wait; }
 .repo-meta { display: flex; flex-wrap: wrap; gap: .4rem; font-size: .85rem; }
 .repo-error { margin-top: .25rem; color: var(--bad); font-size: .85rem; white-space: normal; overflow-wrap: anywhere; max-width: 24rem; }
 
-.checks-summary { cursor: pointer; display: inline-flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
+.checks-details summary { cursor: pointer; }
+.checks-summary { display: inline-flex; flex-wrap: wrap; gap: .45rem; align-items: center; }
 .check-count { font-weight: 600; }
 .check-passed { color: var(--good); }
 .check-failed { color: var(--bad); }

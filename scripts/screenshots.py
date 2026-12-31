@@ -36,7 +36,10 @@ Running the agent in a microVM...
 SERVER = """\
 import sys
 from datetime import UTC, datetime
+import django
 from django.core.management import execute_from_command_line
+# The dashboard imports the models, so Django has to be set up first.
+django.setup()
 from swactory.core import dashboard, github
 info = github.TokenInfo(
     login="simon",
@@ -280,7 +283,7 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     page.get_by_label("Edit Shop").click()
     save("08-edit-portfolio")
     page.goto(f"{url}/portfolios/")
-    page.get_by_role("link", name="Shop").click()
+    page.get_by_role("link", name="Shop", exact=True).click()
     page.locator(".dashboard-table").wait_for()
     save("16-portfolio-dashboard")
     page.goto(f"{url}/github/")

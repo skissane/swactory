@@ -14,8 +14,6 @@ def _dashboard_context(
     portfolio: Portfolio,
     repo_names: list[str],
     snapshots: dict[str, RepositorySnapshot],
-    *,
-    has_token: bool,
 ) -> dict[str, Any]:
     """Build template context shared by the full dashboard page and its htmx fragment."""
     job_counts = dashboard.get_job_counts(repo_names)
@@ -24,7 +22,6 @@ def _dashboard_context(
         "portfolio": portfolio,
         "rows": rows,
         "last_refreshed": last_refreshed,
-        "has_token": has_token,
     }
 
 
@@ -39,7 +36,8 @@ def portfolio_dashboard(request: HttpRequest, portfolio_id: int) -> HttpResponse
         (key := name.strip().lower()) not in snapshots or snapshots[key].is_stale(dashboard.DEFAULT_TTL)
         for name in repo_names
     )
-    context = _dashboard_context(portfolio, repo_names, snapshots, has_token=has_token)
+    context = _dashboard_context(portfolio, repo_names, snapshots)
+    context["has_token"] = has_token
     context["should_auto_refresh"] = should_auto_refresh
     return render(request, "core/portfolio_dashboard.html", context)
 
@@ -52,6 +50,6 @@ def portfolio_dashboard_refresh(request: HttpRequest, portfolio_id: int) -> Http
     force = request.POST.get("force") == "1"
     snapshots = dashboard.refresh_snapshots(repo_names, force=force)
     if request.headers.get("HX-Request"):
-        context = _dashboard_context(portfolio, repo_names, snapshots, has_token=bool(github.token()))
+        context = _dashboard_context(portfolio, repo_names, snapshots)
         return render(request, "core/_portfolio_dashboard_content.html", context)
     return redirect("portfolio_dashboard", portfolio.pk)

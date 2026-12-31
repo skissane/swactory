@@ -362,3 +362,28 @@ def test_repository_row_edge_cases_and_escaping(admin_client: Client) -> None:
     assert "javascript:alert" not in html
     assert 'href="http://insecure.example/run/1"' not in html
     assert 'href="https://github.com/owner/xss/runs/9"' in html
+
+
+def test_failed_first_fetch_shows_no_branch_rather_than_empty(admin_client: Client) -> None:
+    portfolio = _make_portfolio("Broken", ["owner/missing"])
+    RepositorySnapshot.objects.create(repository="owner/missing", error="Not Found", fetched_at=timezone.now())
+
+    html = admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
+    assert "Not Found" in html
+    assert ">Empty<" not in html
+
+
+def test_unknown_check_bucket_is_neutral(admin_client: Client) -> None:
+    portfolio = _make_portfolio("Odd", ["owner/odd"])
+    RepositorySnapshot.objects.create(
+        repository="owner/odd",
+        default_branch="main",
+        commit_count=1,
+        checks=[{"name": "odd", "status": "COMPLETED", "conclusion": "", "bucket": "x onclick", "url": ""}],
+        checks_total_count=1,
+        fetched_at=timezone.now(),
+    )
+
+    html = admin_client.get(f"/portfolios/{portfolio.pk}/").content.decode()
+    assert 'class="check-item check-neutral"' in html
+    assert "onclick" not in html
