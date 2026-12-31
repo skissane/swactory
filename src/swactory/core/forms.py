@@ -38,9 +38,9 @@ class JobForm(forms.ModelForm[Job]):
         labels = {"url": "GitHub URL", "harness": "Agent", "plan": "Plan first", "review": "Review afterwards"}
         widgets = {"url": forms.URLInput(attrs={"placeholder": "https://github.com/owner/repo/issues/7"})}
 
-    def __init__(self, *args: Any, allow_repoutils_versions: bool = False, **kwargs: Any) -> None:
+    def __init__(self, *args: Any, can_choose_repoutils_version: bool = False, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        if not allow_repoutils_versions:
+        if not can_choose_repoutils_version:
             for name in _REPOUTILS:
                 del self.fields[name]
 

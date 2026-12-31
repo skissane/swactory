@@ -229,7 +229,7 @@ def test_the_bundled_repoutils_by_default(monkeypatch: pytest.MonkeyPatch, tmp_p
         main._parse_args(["--controller", "https://example.com", "--isolate"])
 
 
-def test_allow_repoutils_versions_option(
+def test_cache_directory_and_required_uv(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     cache_dir = tmp_path / "repoutils-cache"
@@ -240,18 +240,14 @@ def test_allow_repoutils_versions_option(
             "--isolate",
             "--repoutils",
             "true",
-            "--allow-repoutils-versions",
             "--repoutils-cache-dir",
             str(cache_dir),
         ]
     )
-    assert args.allow_repoutils_versions is True
     assert args.repoutils_cache_dir == cache_dir
 
     real_which = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name: None if name == "uv" else real_which(name))
     with pytest.raises(SystemExit):
-        main._parse_args(
-            ["--controller", "https://example.com", "--isolate", "--repoutils", "true", "--allow-repoutils-versions"]
-        )
+        main._parse_args(["--controller", "https://example.com", "--isolate", "--repoutils", "true"])
     assert "needs uv on PATH" in capsys.readouterr().err

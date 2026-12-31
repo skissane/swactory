@@ -64,7 +64,7 @@ def _claim(
     """Claim a job and start it, if there is one."""
     lease = store.next_lease()
     try:
-        job = controller.claim(lease, allow_repoutils_versions=settings.allow_repoutils_versions)
+        job = controller.claim(lease)
     except RefusedError as e:
         logger.error("The controller refused a claim: %s", e)
         store.drop_lease()
@@ -130,11 +130,6 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         help="how to run repoutils (default: the one installed with the worker, %(default)s)",
     )
     parser.add_argument(
-        "--allow-repoutils-versions",
-        action="store_true",
-        help="allow jobs to choose another repoutils version from PyPI or sjktools/repoutils",
-    )
-    parser.add_argument(
         "--repoutils-cache-dir",
         type=Path,
         help="where to cache environments for other repoutils versions, which only this worker may use"
@@ -154,8 +149,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     args.repoutils = shlex.split(args.repoutils)
     if not args.repoutils or shutil.which(args.repoutils[0]) is None:
         parser.error("can't find repoutils: install the worker with its repoutils group, or pass --repoutils")
-    if args.allow_repoutils_versions and shutil.which("uv") is None:
-        parser.error("--allow-repoutils-versions needs uv on PATH")
+    if shutil.which("uv") is None:
+        parser.error("The worker needs uv on PATH")
     if args.repoutils_cache_dir is None:
         # In the worker's own directory, which no other worker can use at the same time,
         # as another worker would remove the environments that this one is building or using.
@@ -216,11 +211,10 @@ def main(argv: list[str]) -> int:
     except (InUseError, OSError) as e:
         logger.error("%s", e)
         return 1
-    cache = EnvironmentCache(args.repoutils_cache_dir, args.repoutils, allow_custom=args.allow_repoutils_versions)
+    cache = EnvironmentCache(args.repoutils_cache_dir, args.repoutils)
     settings = Settings(
         args.repoutils,
         args.isolate,
-        allow_repoutils_versions=args.allow_repoutils_versions,
         repoutils_cache=cache,
     )
     try:

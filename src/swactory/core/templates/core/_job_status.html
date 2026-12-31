@@ -62,8 +62,8 @@
                         {{ job.repoutils_resolved }} (bundled)
                     {% elif job.repoutils_source == "latest" %}
                         {{ job.repoutils_resolved }} (latest)
-                    {% elif job.repoutils_source == "git" %}
-                        {{ job.repoutils_ref }} ({% if job.repoutils_commit_url %}<a href="{{ job.repoutils_commit_url }}"><code>{{ job.repoutils_short_resolved }}</code></a>{% else %}<code>{{ job.repoutils_short_resolved }}</code>{% endif %})
+                    {% elif job.repoutils_source == "git" or job.repoutils_source == "main" %}
+                        {{ job.repoutils_ref|default:job.get_repoutils_source_display }} ({% if job.repoutils_commit_url %}<a href="{{ job.repoutils_commit_url }}"><code>{{ job.repoutils_short_resolved }}</code></a>{% else %}<code>{{ job.repoutils_short_resolved }}</code>{% endif %})
                     {% else %}
                         {{ job.repoutils_resolved }}
                     {% endif %}
@@ -85,9 +85,7 @@
         </div>
     </dl>
     {% if job.status == "queued" and job.is_in_portfolio %}
-        <p class="note muted">
-            It's waiting for a free worker{% if job.repoutils_source != "bundled" %} that allows other repoutils versions{% endif %}.
-        </p>
+        <p class="note muted">It's waiting for a free worker.</p>
     {% elif job.status == "queued" %}
         <p class="note muted">No worker will take it, as {{ job.repository }} is no longer in a portfolio.</p>
     {% elif job.status == "cancelling" %}

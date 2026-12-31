@@ -190,7 +190,7 @@ On its machine, install [uv](https://docs.astral.sh/uv/), `git` and [`gh`](https
 gh auth login
 ```
 
-The worker comes with its own repoutils, the version that swactory's `uv.lock` pins, and by default runs only that one.
+Unless staff choose another version for a job, the worker runs its bundled repoutils, which swactory's `uv.lock` pins.
 So a repoutils that you install yourself, such as with `uv tool`, doesn't change what the worker runs.
 
 Choose where its agents run:
@@ -255,9 +255,11 @@ launchctl kickstart -k "gui/$(id -u)/io.github.skissane.swactory-worker"   # mac
 
 With `--isolate`, jobs that use Claude Code or Codex still take turns.
 
-Add `--allow-repoutils-versions` to `SWACTORY_WORKER_OPTIONS` to let the worker run jobs that staff submitted with another repoutils version from PyPI or `sjktools/repoutils`.
-Without it, the worker skips those jobs.
-It caches each version's environment in `repoutils` in its `--directory`, which is `~/.local/state/swactory-worker/repoutils` by default, and removes the oldest unused ones as it builds new ones.
+Every worker needs `uv` on `PATH` and can run versions that staff select from PyPI or `sjktools/repoutils`.
+For Latest main, the worker resolves the head of `main` when the job starts.
+Before restarting upgraded workers, remove `--allow-repoutils-versions` from `SWACTORY_WORKER_OPTIONS` if present.
+
+The worker caches environments for other versions in `repoutils` in its `--directory`, which is `~/.local/state/swactory-worker/repoutils` by default, and removes the oldest unused ones as it builds new ones.
 A worker given `--repoutils-cache-dir` caches them there instead, which no other worker may use.
 
 Stopping or restarting a worker stops its jobs, and the controller shows them as failed.

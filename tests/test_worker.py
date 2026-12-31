@@ -70,7 +70,7 @@ def store(tmp_path: Path) -> Iterator[Store]:
 
 
 @pytest.fixture
-def start(controller: Controller, store: Store) -> Iterator[Start]:
+def start(controller: Controller, store: Store, tmp_path: Path) -> Iterator[Start]:
     """Starts a worker in a thread, and stops it at the end of the test."""
     running: list[tuple[Stop, threading.Thread]] = []
 
@@ -80,16 +80,10 @@ def start(controller: Controller, store: Store) -> Iterator[Start]:
         isolate: bool = True,
         slots: int = 1,
         *,
-        allow_repoutils_versions: bool = False,
         repoutils_cache: EnvironmentCache | None = None,
     ) -> Stop:
-        settings = Settings(
-            repoutils,
-            isolate,
-            timing,
-            allow_repoutils_versions=allow_repoutils_versions,
-            repoutils_cache=repoutils_cache,
-        )
+        cache = repoutils_cache or EnvironmentCache(tmp_path / "cache", repoutils)
+        settings = Settings(repoutils, isolate, cache, timing)
         stop = Stop()
         thread = threading.Thread(target=work, args=(controller, store, settings, stop, slots))
         thread.start()
@@ -284,56 +278,61 @@ def test_a_restart_after_a_crash(live_server: LiveServer, token: str, tmp_path: 
     assert log(after)[-1] == "Cleaned up"
 
 
+@pytest.fixture
+def worker_settings(tmp_path: Path) -> Settings:
+    return Settings(FAKE, True, EnvironmentCache(tmp_path / "cache", FAKE), FAST)
+
+
 @pytest.mark.parametrize("model", ["wait", "stubborn"])
-def test_resuming_stops_what_was_left_running(controller: Controller, store: Store, model: str) -> None:
+def test_resuming_stops_what_was_left_running(
+    controller: Controller, store: Store, model: str, worker_settings: Settings
+) -> None:
     job = submit(model)
     claimed = controller.claim(lease := store.next_lease())
     assert claimed is not None
     store.add_job(job.pk, lease)
-    settings = Settings(FAKE, isolate=True, timing=FAST._replace(interrupt=0.5))
+    worker_settings = worker_settings._replace(timing=FAST._replace(interrupt=0.5))
     seen: list[str] = []
     left = process.Command(process.build_command(FAKE, claimed, isolate=True), seen.append)
     wait_for(lambda: len(seen) == (2 if model == "stubborn" else 1))
     store.set_process(job.pk, left.identity)
-    Runner(controller, store, settings, Stop(), store.jobs()[0]).resume()
+    Runner(controller, store, worker_settings, Stop(), store.jobs()[0]).resume()
     left.finish()
     assert left.poll() == (130 if model == "wait" else -signal.SIGKILL)
     assert status(job) == "failed"
 
 
-def test_resuming_a_job_that_never_started(controller: Controller, store: Store) -> None:
+def test_resuming_a_job_that_never_started(controller: Controller, store: Store, worker_settings: Settings) -> None:
     job = submit()
     lease = store.next_lease()
     assert controller.claim(lease)
     store.add_job(job.pk, lease)
-    settings = Settings(FAKE, isolate=True, timing=FAST)
-    Runner(controller, store, settings, Stop(), store.jobs()[0]).resume()
+    Runner(controller, store, worker_settings, Stop(), store.jobs()[0]).resume()
     assert status(job) == "failed"
     assert log(job) == ["swactory: The worker restarted, which ended this job."]
 
 
-def test_a_job_that_the_worker_refuses(controller: Controller, store: Store) -> None:
+def test_a_job_that_the_worker_refuses(controller: Controller, store: Store, worker_settings: Settings) -> None:
     job = submit()
     lease = store.next_lease()
     claimed = controller.claim(lease)
     assert claimed is not None
     store.add_job(job.pk, lease)
-    settings = Settings(FAKE, isolate=True, timing=FAST)
     changed = {**claimed, "command": "tidy"}
-    Runner(controller, store, settings, Stop(), StoredJob(job.pk, lease, None, ended=False)).run(changed)
+    Runner(controller, store, worker_settings, Stop(), StoredJob(job.pk, lease, None, ended=False)).run(changed)
     assert status(job) == "failed"
     assert log(job) == ["swactory: This worker doesn't run tidy."]
 
 
 def test_a_worker_that_fails_stops_the_command(
-    controller: Controller, store: Store, monkeypatch: pytest.MonkeyPatch
+    controller: Controller, store: Store, monkeypatch: pytest.MonkeyPatch, worker_settings: Settings
 ) -> None:
     job = submit("wait")
     lease = store.next_lease()
     claimed = controller.claim(lease)
     assert claimed is not None
     store.add_job(job.pk, lease)
-    runner = Runner(controller, store, Settings(FAKE, isolate=True, timing=FAST), Stop(), store.jobs()[0])
+    runner = Runner(controller, store, worker_settings, Stop(), store.jobs()[0])
 
     def fail(job_id: int) -> None:
         raise OSError("No space left on device")
@@ -466,17 +465,19 @@ def test_store_migrates_existing_database(tmp_path: Path) -> None:
         store.close()
 
 
-def test_bundled_only_worker_refuses_non_bundled_job(controller: Controller, store: Store) -> None:
-    job = submit()
-    lease = store.next_lease()
-    claimed = controller.claim(lease)
-    assert claimed is not None
-    store.add_job(job.pk, lease)
-    settings = Settings(FAKE, isolate=True, timing=FAST, allow_repoutils_versions=False)
-    changed = {**claimed, "repoutils_source": "latest", "repoutils_ref": ""}
-    Runner(controller, store, settings, Stop(), StoredJob(job.pk, lease, None, ended=False)).run(changed)
-    assert status(job) == "failed"
-    assert log(job) == ["swactory: This worker only runs its bundled repoutils."]
+def test_latest_main(start: Start, monkeypatch: pytest.MonkeyPatch) -> None:
+    sha = "a" * 40
+
+    def prepare(self: EnvironmentCache, source: str, ref: str, *_args: object) -> PreparedRepoutils:
+        assert (source, ref) == ("main", "")
+        return PreparedRepoutils(list(FAKE), sha)
+
+    monkeypatch.setattr(EnvironmentCache, "prepare", prepare)
+    user = User.objects.create(username="staff", is_staff=True)
+    job = jobs.submit(command="plan-issue", url=ISSUE, harness="agy", requested_by=user, repoutils_source="main")
+    start()
+    wait_for(lambda: status(job) == "succeeded")
+    assert job.repoutils_resolved == sha
 
 
 def _custom_job(model: str = "") -> Job:
@@ -495,7 +496,7 @@ def _custom_job(model: str = "") -> Job:
 def test_repoutils_resolved_is_reported_and_retried_on_outage(
     start: Start, controller: Switchable, store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
+    cache = EnvironmentCache(tmp_path / "cache", FAKE)
 
     def prepare(*_args: object) -> PreparedRepoutils:
         # The controller goes down once it has given out the job, before the worker can say what it resolved.
@@ -509,7 +510,7 @@ def test_repoutils_resolved_is_reported_and_retried_on_outage(
         job.refresh_from_db()
         return job.repoutils_resolved
 
-    start(allow_repoutils_versions=True, repoutils_cache=cache)
+    start(repoutils_cache=cache)
     wait_for(lambda: store.jobs() and store.batch(job.pk).repoutils_resolved == "0.9.0")
     time.sleep(0.2)
     assert resolved() == ""
@@ -532,21 +533,21 @@ def test_the_bundled_version_is_reported(start: Start, tmp_path: Path, monkeypat
 
 
 def test_a_failure_to_prepare_fails_the_job(start: Start, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
+    cache = EnvironmentCache(tmp_path / "cache", FAKE)
 
     def prepare(*_args: object) -> PreparedRepoutils:
         raise PrepareError("uv exited with status 2.")
 
     monkeypatch.setattr(cache, "prepare", prepare)
     job = _custom_job()
-    start(allow_repoutils_versions=True, repoutils_cache=cache)
+    start(repoutils_cache=cache)
     wait_for(lambda: status(job) == "failed")
     assert log(job) == ["swactory: uv exited with status 2."]
     assert job.repoutils_resolved == ""
 
 
 def test_cancelling_while_preparing(start: Start, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    cache = EnvironmentCache(tmp_path / "cache", FAKE, allow_custom=True)
+    cache = EnvironmentCache(tmp_path / "cache", FAKE)
     released: list[bool] = []
 
     def prepare(_source: str, _ref: str, on_line: Callable[[str], None], should_stop: Callable[[], bool]) -> Any:
@@ -558,7 +559,7 @@ def test_cancelling_while_preparing(start: Start, tmp_path: Path, monkeypatch: p
 
     monkeypatch.setattr(cache, "prepare", prepare)
     job = _custom_job()
-    start(allow_repoutils_versions=True, repoutils_cache=cache)
+    start(repoutils_cache=cache)
     wait_for(lambda: log(job) == ["Preparing"])
     jobs.cancel(job.pk)
     wait_for(lambda: status(job) == "cancelled")

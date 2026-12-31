@@ -122,18 +122,16 @@ class EnvironmentCache:
         cache_dir: Path,
         bundled: Sequence[str],
         *,
-        allow_custom: bool = False,
         max_cached: int = DEFAULT_MAX_CACHED,
     ) -> None:
         self._cache_dir = cache_dir
         self._bundled = list(bundled)
-        self._allow_custom = allow_custom
         self._max_cached = max_cached
         self._guard = threading.Lock()
         self._locks: dict[str, threading.Lock] = {}
         self._active: dict[str, int] = {}
         self._cached_bundled_version: str | None = None
-        if allow_custom and cache_dir.exists():
+        if cache_dir.exists():
             self._cleanup_leftover_staging()
 
     def _cleanup_leftover_staging(self) -> None:
@@ -193,8 +191,6 @@ class EnvironmentCache:
             raise process.JobError(error)
         if source == "bundled":
             return PreparedRepoutils(list(self._bundled), self._bundled_version())
-        if not self._allow_custom:
-            raise process.JobError("This worker only runs its bundled repoutils.")
         key, spec, resolved = self._resolve(source, ref)
         if should_stop():
             raise PrepareError("Stopped while preparing repoutils.")
@@ -217,7 +213,7 @@ class EnvironmentCache:
         if source == "latest":
             version = resolve_latest()
             return f"pypi-{version}", f"repoutils=={version}", version
-        sha = resolve_git_ref(ref)
+        sha = resolve_git_ref("main" if source == "main" else ref)
         return f"git-{sha}", f"git+https://github.com/{REPOUTILS_REPOSITORY}.git@{sha}", sha
 
     def _build_env(

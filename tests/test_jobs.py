@@ -99,6 +99,7 @@ def test_submit(user: User) -> None:
         ({"url": f"{ISSUE} --force"}, "url"),
         ({"repoutils_source": "other"}, "repoutils_source"),
         ({"repoutils_source": "bundled", "repoutils_ref": "0.7.0"}, "repoutils_ref"),
+        ({"repoutils_source": "main", "repoutils_ref": "main"}, "repoutils_ref"),
         ({"repoutils_source": "latest", "repoutils_ref": "0.7.0"}, "repoutils_ref"),
         ({"repoutils_source": "version", "repoutils_ref": ""}, "repoutils_ref"),
         ({"repoutils_source": "version", "repoutils_ref": "--index-url=http://bad"}, "repoutils_ref"),
@@ -376,18 +377,17 @@ def test_non_bundled_repoutils_requires_staff(user: User) -> None:
     assert (git.repoutils_source, git.repoutils_ref) == ("git", "main")
 
 
-def test_claim_skips_non_bundled_unless_allowed(worker: Worker) -> None:
-    custom = submit(repoutils_source="version", repoutils_ref="0.7.0")
+def test_claim_takes_jobs_in_order_across_repoutils_sources(worker: Worker) -> None:
+    custom = submit(repoutils_source="main")
     bundled = submit()
-    assert jobs.claim(worker, "first") == bundled
-    assert jobs.claim(worker, "second") is None
-    assert jobs.claim(worker, "third", allow_repoutils_versions=True) == custom
+    assert jobs.claim(worker, "first") == custom
+    assert jobs.claim(worker, "second") == bundled
 
 
 def test_update_records_repoutils_resolved_idempotently(worker: Worker) -> None:
     sha = "a1b2c3d4e5f6" + "0" * 28
     job = submit(repoutils_source="git", repoutils_ref="main")
-    claimed = jobs.claim(worker, LEASE, allow_repoutils_versions=True)
+    claimed = jobs.claim(worker, LEASE)
     assert claimed == job
     jobs.update(job.pk, worker, LEASE, [], repoutils_resolved=sha)
     jobs.update(job.pk, worker, LEASE, [], repoutils_resolved="f" * 40)
@@ -399,7 +399,7 @@ def test_update_records_repoutils_resolved_idempotently(worker: Worker) -> None:
 
 def test_a_pypi_version_has_no_commit_url(worker: Worker) -> None:
     job = submit(repoutils_source="version", repoutils_ref="0.7.0")
-    jobs.claim(worker, LEASE, allow_repoutils_versions=True)
+    jobs.claim(worker, LEASE)
     jobs.update(job.pk, worker, LEASE, [], repoutils_resolved="0.7.0")
     job.refresh_from_db()
     assert job.repoutils_commit_url is None
@@ -407,4 +407,4 @@ def test_a_pypi_version_has_no_commit_url(worker: Worker) -> None:
 
 
 def test_an_unknown_repoutils_source_is_invalid() -> None:
-    assert protocol.validate_repoutils("nightly", "") == "Choose bundled, latest, version or git."
+    assert protocol.validate_repoutils("nightly", "") == "Choose bundled, latest, main, version or git."

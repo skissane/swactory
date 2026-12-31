@@ -124,6 +124,7 @@ class Job(models.Model):
     class RepoutilsSource(models.TextChoices):
         BUNDLED = "bundled", "Bundled"
         LATEST = "latest", "Latest release"
+        MAIN = "main", "Latest main"
         VERSION = "version", "Specific version"
         GIT = "git", "Git ref"
 
@@ -232,7 +233,9 @@ class Job(models.Model):
     @property
     def repoutils_commit_url(self) -> str | None:
         """The GitHub commit URL for a resolved git ref, or None."""
-        if self.repoutils_source == self.RepoutilsSource.GIT and is_full_sha(self.repoutils_resolved):
+        if self.repoutils_source in (self.RepoutilsSource.MAIN, self.RepoutilsSource.GIT) and is_full_sha(
+            self.repoutils_resolved
+        ):
             return f"https://github.com/{REPOUTILS_REPOSITORY}/commit/{self.repoutils_resolved}"
         return None
 
