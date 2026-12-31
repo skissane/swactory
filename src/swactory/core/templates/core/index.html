@@ -5,8 +5,18 @@
         <h1>Jobs</h1>
         <a class="button primary" href="{% url 'new_job' %}">New job</a>
     </div>
+    {% if has_filters %}
+        <div class="filters" aria-label="Active filters">
+            <span class="muted">Filtered by:</span>
+            {% if repository %}<code>{{ repository }}</code>{% endif %}
+            {% for status in statuses %}
+                <span class="status status-{{ status.value }}">{{ status.label }}</span>
+            {% endfor %}
+            <a class="clear" href="{% url 'index' %}">Clear</a>
+        </div>
+    {% endif %}
     <div id="jobs"
-         hx-get="?page={{ page.number }}"
+         hx-get="{{ poll_url }}"
          hx-trigger="every 5s"
          hx-select="#jobs"
          hx-swap="outerHTML">
@@ -47,13 +57,19 @@
             </div>
             {% if page.has_other_pages %}
                 <nav class="pages" aria-label="Pages">
-                    {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">Newer</a>{% endif %}
+                    {% if prev_url %}<a href="{{ prev_url }}">Newer</a>{% endif %}
                     <span class="muted">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
-                    {% if page.has_next %}<a href="?page={{ page.next_page_number }}">Older</a>{% endif %}
+                    {% if next_url %}<a href="{{ next_url }}">Older</a>{% endif %}
                 </nav>
             {% endif %}
         {% else %}
-            <p class="empty">There are no jobs yet. Submit one, and the next free worker will run it.</p>
+            {% if has_filters %}
+                <p class="empty">
+                    No jobs match these filters. <a href="{% url 'index' %}">Show all jobs</a>.
+                </p>
+            {% else %}
+                <p class="empty">There are no jobs yet. Submit one, and the next free worker will run it.</p>
+            {% endif %}
         {% endif %}
     </div>
 {% endblock content %}

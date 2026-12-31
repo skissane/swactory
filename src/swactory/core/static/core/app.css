@@ -77,6 +77,19 @@ tbody tr { border-top: 1px solid var(--line); }
 .repositories { margin: 0; padding: 0; list-style: none; columns: 20rem; }
 .pages { display: flex; gap: 1rem; margin-top: 1rem; }
 
+.filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .4rem .75rem;
+    margin-bottom: 1rem;
+    padding: .5rem .8rem;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+}
+.filters .clear { margin-left: auto; }
+
 .status { font-weight: 600; }
 .status::before { content: "●"; margin-right: .4em; font-size: .75em; vertical-align: .1em; }
 .status-requested, .status-running, .status-cancelling { color: var(--busy); }
