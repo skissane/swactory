@@ -3,6 +3,7 @@
 import time
 from contextlib import suppress
 from typing import Any, override
+from urllib.parse import urlencode
 
 from django.conf import settings
 from django.contrib.auth import views as auth_views
@@ -35,13 +36,57 @@ class LogoutView(auth_views.LogoutView):
         return response
 
 
+_JOB_STATUSES = {choice.value: choice for choice in Job.Status}
+
+
+def _parse_statuses(raw_values: list[str]) -> tuple[list[Job.Status], list[str]]:
+    """Job statuses from repeated or comma-separated query values, and the unknown values ignored.
+
+    Both are deduplicated in order, and blank values are dropped.
+    """
+    parts = dict.fromkeys(part.strip() for raw in raw_values for part in raw.split(","))
+    parts.pop("", None)
+    statuses = dict.fromkeys(_JOB_STATUSES[part.lower()] for part in parts if part.lower() in _JOB_STATUSES)
+    return list(statuses), [part for part in parts if part.lower() not in _JOB_STATUSES]
+
+
+def _jobs_query(repository: str, statuses: list[Job.Status], *, page: int) -> str:
+    """Query string for the jobs list, preserving active filters and the page number."""
+    params: list[tuple[str, str]] = []
+    if repository:
+        params.append(("repository", repository))
+    params.extend(("status", status.value) for status in statuses)
+    params.append(("page", str(page)))
+    return f"?{urlencode(params)}"
+
+
 @require_safe
 def index(request: HttpRequest) -> HttpResponse:
     """The home page, which lists the jobs."""
     jobs.expire_leases()
+    repository = request.GET.get("repository", "").strip().lower()
+    statuses, ignored_statuses = _parse_statuses(request.GET.getlist("status"))
     found = Job.objects.select_related("worker", "requested_by").defer("result")
+    if repository:
+        found = found.filter(repository=repository)
+    if statuses:
+        found = found.filter(status__in=statuses)
+    page = Paginator(found, JOBS_PER_PAGE).get_page(request.GET.get("page"))
     return render(
-        request, "core/index.html", {"page": Paginator(found, JOBS_PER_PAGE).get_page(request.GET.get("page"))}
+        request,
+        "core/index.html",
+        {
+            "page": page,
+            "repository": repository,
+            "statuses": statuses,
+            "ignored_statuses": ignored_statuses,
+            "has_filters": bool(repository or statuses),
+            "poll_url": _jobs_query(repository, statuses, page=page.number),
+            "prev_url": _jobs_query(repository, statuses, page=page.previous_page_number())
+            if page.has_previous()
+            else "",
+            "next_url": _jobs_query(repository, statuses, page=page.next_page_number()) if page.has_next() else "",
+        },
     )
 
 

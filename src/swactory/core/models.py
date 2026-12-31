@@ -192,7 +192,11 @@ class Job(models.Model):
 
     class Meta:
         ordering = ["-pk"]
-        indexes = [models.Index(fields=["status", "id"], name="job_status_id")]
+        indexes = [
+            models.Index(fields=["status", "id"], name="job_status_id"),
+            models.Index(fields=["repository", "id"], name="job_repository_id"),
+            models.Index(fields=["repository", "status", "id"], name="job_repository_status_id"),
+        ]
 
     @override
     def __str__(self) -> str:

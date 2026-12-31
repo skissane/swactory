@@ -8,7 +8,7 @@ from django.test import Client
 from django.utils import timezone
 
 from swactory.core import jobs, views
-from swactory.core.models import Job, Worker
+from swactory.core.models import Job, Portfolio, Worker
 
 # So that they can submit jobs for owner/repo.
 pytestmark = pytest.mark.usefixtures("portfolio")
@@ -105,6 +105,117 @@ def test_the_list_of_jobs(client: Client, worker: Worker, monkeypatch: pytest.Mo
     html = page(client, "/?page=2")
     assert f'href="/jobs/{first.pk}/"' in html
     assert "Newer" in html
+
+
+def test_filtering_the_list_of_jobs_by_repository_and_status(client: Client, worker: Worker) -> None:
+    Portfolio.objects.get().repositories.create(name="owner/other")
+    other_worker = Worker.objects.create(name="linux", last_seen_at=timezone.now())
+    other_issue = "https://github.com/owner/other/issues/3"
+
+    running = start(worker)
+    submit(url=other_issue)
+    cancelling = jobs.claim(other_worker, "other lease")
+    assert cancelling is not None
+    jobs.cancel(cancelling.pk)
+    queued = submit()
+    queued_other = submit(url=other_issue)
+
+    html = page(client, "/?repository=%20Owner/Repo%20")
+    assert f'href="/jobs/{running.pk}/"' in html
+    assert f'href="/jobs/{queued.pk}/"' in html
+    assert f'href="/jobs/{cancelling.pk}/"' not in html
+    assert f'href="/jobs/{queued_other.pk}/"' not in html
+    assert "<code>owner/repo</code>" in html
+    assert '<a class="clear" href="/">Clear</a>' in html
+    assert next_update(html) == "?repository=owner%2Frepo&amp;page=1"
+
+    html = page(client, "/?status=RUNNING")
+    assert f'href="/jobs/{running.pk}/"' in html
+    assert f'href="/jobs/{cancelling.pk}/"' not in html
+    assert f'href="/jobs/{queued.pk}/"' not in html
+    assert '<span class="status status-running">Running</span>' in html
+
+    for query in ("/?status=running&status=cancelling", "/?status=%20running,%20cancelling,running"):
+        html = page(client, query)
+        assert f'href="/jobs/{running.pk}/"' in html
+        assert f'href="/jobs/{cancelling.pk}/"' in html
+        assert f'href="/jobs/{queued.pk}/"' not in html
+        assert f'href="/jobs/{queued_other.pk}/"' not in html
+        assert next_update(html) == "?status=running&amp;status=cancelling&amp;page=1"
+
+    html = page(client, "/?repository=owner/other&status=cancelling")
+    assert f'href="/jobs/{cancelling.pk}/"' in html
+    assert f'href="/jobs/{running.pk}/"' not in html
+    assert f'href="/jobs/{queued_other.pk}/"' not in html
+    assert next_update(html) == "?repository=owner%2Fother&amp;status=cancelling&amp;page=1"
+
+
+def test_filtering_the_list_of_jobs_handles_invalid_and_empty_filters(client: Client) -> None:
+    queued = submit()
+
+    html = page(client, "/?repository=%20&status=%20")
+    assert f'href="/jobs/{queued.pk}/"' in html
+    assert 'class="filters"' not in html
+    assert next_update(html) == "?page=1"
+
+    html = page(client, "/?status=bogus")
+    assert f'href="/jobs/{queued.pk}/"' in html
+    assert "Filtered by:" not in html
+    assert "Ignored unknown status:</span>" in html
+    assert "<code>bogus</code>" in html
+    assert next_update(html) == "?page=1"
+
+    html = page(client, "/?status=queued,bogus,%3Cb%3E&status=bogus")
+    assert f'href="/jobs/{queued.pk}/"' in html
+    assert "Filtered by:" in html
+    assert "Ignored unknown statuses:</span>" in html
+    assert html.count("<code>bogus</code>") == 1
+    assert "<code>&lt;b&gt;</code>" in html
+    assert next_update(html) == "?status=queued&amp;page=1"
+
+    html = page(client, "/?repository=other/missing")
+    assert "No jobs match these filters." in html
+    assert "There are no jobs yet" not in html
+    assert "<code>other/missing</code>" in html
+    assert '<a class="clear" href="/">Clear</a>' in html
+
+
+def test_filtering_the_list_of_jobs_expires_leases_first(client: Client, worker: Worker) -> None:
+    job = start(worker)
+    Job.objects.filter(pk=job.pk).update(lease_expires_at=timezone.now() - timedelta(seconds=1))
+    assert f'href="/jobs/{job.pk}/"' in page(client, "/?status=lost")
+    assert "No jobs match these filters." in page(client, "/?status=running")
+
+
+def test_filtering_the_list_of_jobs_preserves_filters_across_pagination_and_escapes(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    Portfolio.objects.get().repositories.create(name="owner/other")
+    first = submit()
+    second = submit()
+    submit(url="https://github.com/owner/other/issues/3")
+    monkeypatch.setattr(views, "JOBS_PER_PAGE", 1)
+
+    html = page(client, "/?repository=owner/repo&status=queued")
+    assert f'href="/jobs/{second.pk}/"' in html
+    assert f'href="/jobs/{first.pk}/"' not in html
+    assert next_update(html) == "?repository=owner%2Frepo&amp;status=queued&amp;page=1"
+    assert 'href="?repository=owner%2Frepo&amp;status=queued&amp;page=2">Older</a>' in html
+
+    html = page(client, "/?repository=owner/repo&status=queued&page=2")
+    assert f'href="/jobs/{first.pk}/"' in html
+    assert next_update(html) == "?repository=owner%2Frepo&amp;status=queued&amp;page=2"
+    assert 'href="?repository=owner%2Frepo&amp;status=queued&amp;page=1">Newer</a>' in html
+
+    unfiltered = page(client, "/")
+    assert next_update(unfiltered) == "?page=1"
+    assert 'href="?page=2">Older</a>' in unfiltered
+    assert 'class="filters"' not in unfiltered
+
+    escaped = page(client, "/?repository=owner/%3Cscript%3E%26x%3D1")
+    assert "<code>owner/&lt;script&gt;&amp;x=1</code>" in escaped
+    assert "<script>" not in escaped
+    assert next_update(escaped) == "?repository=owner%2F%3Cscript%3E%26x%3D1&amp;page=1"
 
 
 def test_following_a_job(client: Client, worker: Worker) -> None:
