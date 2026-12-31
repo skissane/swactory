@@ -255,6 +255,14 @@ STATIC_URL = "static/"
 # sets SWACTORY_STATIC_ROOT and runs collectstatic into it at build time;
 # elsewhere WhiteNoise serves from the apps' static directories while DEBUG is on.
 STATIC_ROOT = os.environ.get("SWACTORY_STATIC_ROOT")
+if STATIC_ROOT:
+    # Names each collected file by its contents' hash, so a new release's files have new URLs.
+    # Otherwise a browser goes on using an old script for as long as a cache in front, such as
+    # Cloudflare's Browser Cache TTL, tells it to, whatever whitenoise's own Cache-Control says.
+    STORAGES = {
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+    }
 
 
 def _log_format() -> str:
