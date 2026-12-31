@@ -1,0 +1,62 @@
+{% if cache.error %}
+    <p role="alert" class="repo-error">
+        {{ cache.error }}
+        {% if cache.fetched_at %}Showing cached results.{% endif %}
+    </p>
+{% endif %}
+{% if cache.refreshing_since or cache.error %}
+    <button type="button"
+            hx-post="{{ request.path }}"
+            hx-target="closest .item-pages">Reload workflows</button>
+    {% if cache.refreshing_since %}<span role="status">Refresh in progress…</span>{% endif %}
+{% endif %}
+{% if cache.fetched_at %}
+    <section>
+        <h3>
+            Workflows
+            <a class="section-link" href="{{ actions_url }}">View on GitHub</a>
+        </h3>
+        {% for entry in entries %}
+            <div class="open-item">
+                <div>
+                    <div class="workflow-title">
+                        <a href="{{ entry.actions_url }}">{{ entry.name }}</a>
+                        {% if entry.state_label %}
+                            <span class="badge{% if entry.state_badge %} {{ entry.state_badge }}{% endif %}">{{ entry.state_label }}</span>
+                        {% endif %}
+                    </div>
+                    <div class="workflow-meta">
+                        {% if entry.latest %}
+                            <span class="workflow-latest">
+                                Latest:
+                                {% if entry.latest.url %}
+                                    <a class="check-{{ entry.latest.bucket }}"
+                                       href="{{ entry.latest.url }}">{{ entry.latest.label }}</a>
+                                {% else %}
+                                    <span class="check-{{ entry.latest.bucket }}">{{ entry.latest.label }}</span>
+                                {% endif %}
+                            </span>
+                            {% if entry.counts %}
+                                <span class="workflow-counts muted">
+                                    Last {{ entry.total_runs }}:
+                                    {% for item in entry.counts %}
+                                        <span class="check-{{ item.bucket }}">{{ item.count }} {{ item.label|lower }}</span>{% if not forloop.last %},{% endif %}
+                                    {% endfor %}
+                                </span>
+                            {% endif %}
+                        {% else %}
+                            <span class="muted">No runs</span>
+                        {% endif %}
+                    </div>
+                </div>
+                {% if user.is_staff and entry.has_dispatch %}
+                    <div class="dashboard-actions">
+                        <a class="button" href="{{ entry.dispatch_url }}">Run workflow</a>
+                    </div>
+                {% endif %}
+            </div>
+        {% empty %}
+            <p class="muted">No scheduled or dispatchable workflows.</p>
+        {% endfor %}
+    </section>
+{% endif %}

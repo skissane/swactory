@@ -30,6 +30,16 @@ urlpatterns: list[URLPattern | URLResolver] = [
         dashboard_views.repository_open_items,
         name="repository_open_items",
     ),
+    path(
+        "portfolios/<int:portfolio_id>/repositories/<int:repository_id>/workflows/",
+        dashboard_views.repository_workflows,
+        name="repository_workflows",
+    ),
+    path(
+        "portfolios/<int:portfolio_id>/repositories/<int:repository_id>/workflows/<str:workflow_file>/dispatch/",
+        dashboard_views.workflow_dispatch,
+        name="workflow_dispatch",
+    ),
     path("portfolios/<int:portfolio_id>/delete/", views.delete_portfolio, name="delete_portfolio"),
     path("github/", views.github_token, name="github_token"),
     path("github/sign-in/", views.github_sign_in, name="github_sign_in"),

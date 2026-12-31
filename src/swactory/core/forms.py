@@ -168,3 +168,90 @@ class DashboardSettingsForm(forms.ModelForm[DashboardSettings]):
                 },
             )
         return self.instance
+
+
+class WorkflowDispatchForm(forms.Form):
+    """Dynamic form built from a workflow's `workflow_dispatch.inputs` plus `ref`."""
+
+    def __init__(
+        self,
+        *args: Any,
+        default_branch: str,
+        workflow_inputs: list[dict[str, Any]],
+        environments: list[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._default_branch = default_branch
+        self._input_map: list[tuple[str, str, str]] = []
+        self.fields["ref"] = forms.CharField(
+            label="Branch or tag",
+            required=not default_branch,
+            initial=default_branch,
+            help_text=f"Defaults to {default_branch}." if default_branch else "",
+            widget=forms.TextInput(attrs={"placeholder": default_branch}),
+        )
+        env_list = list(environments or [])
+        for index, spec in enumerate(workflow_inputs):
+            field_name = f"input_{index}"
+            yaml_name = str(spec["name"])
+            input_type = str(spec.get("type") or "string")
+            required = bool(spec.get("required", False))
+            description = str(spec.get("description") or "")
+            default = spec.get("default")
+            self._input_map.append((field_name, yaml_name, input_type))
+            if input_type == "boolean":
+                self.fields[field_name] = forms.BooleanField(
+                    label=yaml_name,
+                    required=False,
+                    initial=bool(default),
+                    help_text=description,
+                )
+            elif input_type == "choice":
+                options = [str(opt) for opt in spec.get("options") or []]
+                choices = [(opt, opt) for opt in options]
+                initial_val = str(default) if default is not None and str(default) in options else ""
+                if not required or not initial_val:
+                    choices.insert(0, ("", "—"))
+                self.fields[field_name] = forms.ChoiceField(
+                    label=yaml_name,
+                    required=required,
+                    choices=choices,
+                    initial=initial_val,
+                    help_text=description,
+                )
+            elif input_type == "environment":
+                choices = [(env, env) for env in env_list]
+                initial_val = str(default) if default is not None and str(default) in env_list else ""
+                if not required or not initial_val:
+                    choices.insert(0, ("", "—"))
+                self.fields[field_name] = forms.ChoiceField(
+                    label=yaml_name,
+                    required=required,
+                    choices=choices,
+                    initial=initial_val,
+                    help_text=description,
+                )
+            else:
+                self.fields[field_name] = forms.CharField(
+                    label=yaml_name,
+                    required=required,
+                    initial="" if default is None else str(default),
+                    help_text=description,
+                )
+
+    def input_fields(self) -> list[tuple[BoundField, bool]]:
+        """Return (bound_field, is_boolean) pairs in workflow definition order."""
+        return [(self[field_name], input_type == "boolean") for field_name, _, input_type in self._input_map]
+
+    def dispatch_payload(self) -> tuple[str, dict[str, str]]:
+        """Return (ref, inputs) formatted for GitHub's workflow dispatch API."""
+        ref = str(self.cleaned_data.get("ref") or "").strip() or self._default_branch
+        inputs: dict[str, str] = {}
+        for field_name, yaml_name, input_type in self._input_map:
+            value = self.cleaned_data.get(field_name)
+            if input_type == "boolean":
+                inputs[yaml_name] = "true" if value else "false"
+            elif value is not None and str(value) != "":
+                inputs[yaml_name] = str(value)
+        return ref, inputs

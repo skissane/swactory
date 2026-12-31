@@ -657,3 +657,33 @@ def test_a_refresh_whose_lease_was_reclaimed_writes_nothing(
         dashboard.refresh_snapshots(["owner/other"], ttl=TTL)
     # The cleanup leaves the other refresh's lease alone.
     assert RepositorySnapshot.objects.get(repository="owner/other").refreshing_since == newer
+
+
+def test_refresh_populates_repository_workflows(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    seen_query = ""
+
+    def fake_graphql(query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        nonlocal seen_query
+        seen_query = query
+        node = _repo_node()
+        node["workflows"] = {
+            "entries": [
+                {
+                    "name": "nightly.yml",
+                    "type": "blob",
+                    "object": {"text": "name: Nightly\non:\n  schedule:\n    - cron: '0 0 * * *'\n"},
+                },
+                {
+                    "name": "ci.yml",
+                    "type": "blob",
+                    "object": {"text": "name: CI\non: [push, pull_request]\n"},
+                },
+            ]
+        }
+        return {"data": {"r0": node}}
+
+    monkeypatch.setattr(github, "graphql", fake_graphql)
+    snap = dashboard.refresh_snapshots(["owner/repo"], ttl=TTL)["owner/repo"]
+    assert 'object(expression: "HEAD:.github/workflows")' in seen_query
+    assert [wf["file"] for wf in snap.workflows] == ["nightly.yml"]

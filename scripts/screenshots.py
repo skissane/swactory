@@ -54,6 +54,7 @@ github.token_info = lambda: info
 sign_in = github.SignIn("only-for-the-screenshots", "WDJB-MJHT", "https://github.com/login/device", 900, 3600)
 github.start_sign_in = lambda: sign_in
 github.finish_sign_in = lambda device_code, interval: github.Wait(interval)
+github.list_environments = lambda repository: ["production", "staging"]
 dashboard.refresh_snapshots = lambda repositories, **kwargs: dashboard.get_snapshots(repositories)
 execute_from_command_line(["manage.py", *sys.argv[1:]])
 """
@@ -73,6 +74,7 @@ def add_jobs() -> tuple[int, int]:
         PortfolioRepository,
         RepositoryOpenItems,
         RepositorySnapshot,
+        RepositoryWorkflows,
         UpdateCheck,
         Worker,
     )
@@ -132,6 +134,48 @@ def add_jobs() -> tuple[int, int]:
             },
         },
     )
+    RepositoryWorkflows.objects.create(
+        repository="owner/website",
+        fetched_at=now,
+        workflows_meta={
+            ".github/workflows/deploy.yml": {"id": 101, "state": "active", "name": "Deploy"},
+            ".github/workflows/pr-fixes.yml": {"id": 102, "state": "active", "name": "PR Fixes"},
+            ".github/workflows/nightly.yml": {"id": 103, "state": "disabled_inactivity", "name": "Nightly audit"},
+        },
+        runs={
+            "deploy.yml": {
+                "etag": '"deploy-etag"',
+                "branch": "main",
+                "latest": {
+                    "status": "completed",
+                    "conclusion": "success",
+                    "bucket": "passed",
+                    "label": "Success",
+                    "url": "https://github.com/owner/website/actions/runs/501",
+                    "created_at": now.isoformat(),
+                    "event": "workflow_dispatch",
+                },
+                "counts": {"success": 18, "failure": 2},
+                "total": 20,
+            },
+            "pr-fixes.yml": {"etag": '"pr-etag"', "branch": "main", "latest": None, "counts": {}, "total": 0},
+            "nightly.yml": {
+                "etag": '"nightly-etag"',
+                "branch": "main",
+                "latest": {
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "bucket": "failed",
+                    "label": "Failure",
+                    "url": "https://github.com/owner/website/actions/runs/499",
+                    "created_at": (now - timedelta(days=65)).isoformat(),
+                    "event": "schedule",
+                },
+                "counts": {"success": 12, "failure": 3, "cancelled": 1},
+                "total": 16,
+            },
+        },
+    )
     fetched = now - timedelta(minutes=2)
     RepositorySnapshot.objects.create(
         repository="owner/website",
@@ -170,6 +214,62 @@ def add_jobs() -> tuple[int, int]:
         checks_total_count=3,
         open_prs=2,
         open_issues=2,
+        workflows=[
+            {
+                "file": "deploy.yml",
+                "name": "Deploy",
+                "has_schedule": False,
+                "has_dispatch": True,
+                "inputs": [
+                    {
+                        "name": "environment",
+                        "description": "Target deployment environment",
+                        "required": True,
+                        "default": "staging",
+                        "type": "environment",
+                        "options": [],
+                    },
+                    {
+                        "name": "mode",
+                        "description": "Rollout strategy",
+                        "required": True,
+                        "default": "rolling",
+                        "type": "choice",
+                        "options": ["rolling", "canary", "recreate"],
+                    },
+                    {
+                        "name": "dry_run",
+                        "description": "Plan changes without deploying",
+                        "required": False,
+                        "default": False,
+                        "type": "boolean",
+                        "options": [],
+                    },
+                    {
+                        "name": "reason",
+                        "description": "Optional note for the deployment log",
+                        "required": False,
+                        "default": None,
+                        "type": "string",
+                        "options": [],
+                    },
+                ],
+            },
+            {
+                "file": "nightly.yml",
+                "name": "Nightly audit",
+                "has_schedule": True,
+                "has_dispatch": False,
+                "inputs": [],
+            },
+            {
+                "file": "pr-fixes.yml",
+                "name": "PR Fixes",
+                "has_schedule": False,
+                "has_dispatch": True,
+                "inputs": [],
+            },
+        ],
         has_repoutils=True,
         repoutils_version="0.7.0",
         fetched_at=fetched,
@@ -321,6 +421,17 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     page.get_by_label("2 open issues in owner/website").click()
     page.get_by_text("Keep the shopping basket", exact=False).wait_for()
     save("20-open-issues")
+    page.get_by_label("3 workflows in owner/website").click()
+    page.get_by_text("Nightly audit", exact=False).wait_for()
+    save("21-repository-workflows")
+    page.get_by_role("link", name="Run workflow").first.click()
+    page.get_by_role("heading", name="Run Deploy").wait_for()
+    save("22-workflow-dispatch")
+    page.goto(f"{url}/portfolios/")
+    page.get_by_role("link", name="Shop", exact=True).click()
+    page.locator(".dashboard-table").wait_for()
+    page.get_by_label("2 open issues in owner/website").click()
+    page.get_by_text("Keep the shopping basket", exact=False).wait_for()
     page.set_viewport_size({"width": 390, "height": 800})
     save("19-open-items-phone")
     page.set_viewport_size({"width": 1200, "height": 800})

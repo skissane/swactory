@@ -35,6 +35,7 @@ class FakeGitHub(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.url = f"http://127.0.0.1:{self.server_port}"
         self.requests: list[tuple[str, str | None]] = []
+        self.if_none_match: list[str | None] = []
         self.headers: dict[str, str] = {}
         self.answers: dict[str, tuple[int, str]] = {
             "/repos/owner/repo": (200, json.dumps({"full_name": "Owner/Repo"})),
@@ -53,6 +54,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         self.server.requests.append((self.path, self.headers["Authorization"]))
+        self.server.if_none_match.append(self.headers.get("If-None-Match"))
         status, body = self.server.answers.get(self.path, (404, '{"message": "Not Found"}'))
         self.send_response(status)
         if status == 301:
@@ -494,3 +496,63 @@ def test_graphql_unreachable(monkeypatch: pytest.MonkeyPatch, settings: Settings
     monkeypatch.setattr(github, "API_URL", "http://127.0.0.1:1")
     with pytest.raises(github.AccessError, match="GitHub can't be reached:"):
         github.graphql("query { viewer { login } }")
+
+
+def test_get_conditional_etag_and_304(fake: FakeGitHub) -> None:
+    fake.headers["ETag"] = 'W/"abc123"'
+    fake.answers["/repos/owner/repo/actions/workflows?per_page=100"] = (200, json.dumps({"workflows": []}))
+    first = github.get_conditional("repos/owner/repo/actions/workflows?per_page=100")
+    assert first == github.ConditionalResponse(not_modified=False, data={"workflows": []}, etag='W/"abc123"')
+    assert fake.if_none_match == [None]
+
+    fake.answers["/repos/owner/repo/actions/workflows?per_page=100"] = (304, "")
+    second = github.get_conditional("repos/owner/repo/actions/workflows?per_page=100", etag=first.etag)
+    assert second == github.ConditionalResponse(not_modified=True, data=None, etag='W/"abc123"')
+    assert fake.if_none_match == [None, 'W/"abc123"']
+
+
+def test_get_conditional_errors(fake: FakeGitHub) -> None:
+    with pytest.raises(github.NotFoundError):
+        github.get_conditional("repos/owner/missing/actions/workflows")
+    fake.answers["/repos/owner/repo/actions/workflows"] = (403, '{"message": "Forbidden"}')
+    with pytest.raises(github.AccessError, match="HTTP 403: Forbidden"):
+        github.get_conditional("repos/owner/repo/actions/workflows")
+
+
+def test_list_environments(fake: FakeGitHub) -> None:
+    fake.answers["/repos/owner/repo/environments?per_page=100"] = (
+        200,
+        json.dumps({"environments": [{"name": "staging"}, {"name": "production"}, {"name": "staging"}]}),
+    )
+    assert github.list_environments("owner/repo") == ["production", "staging"]
+    fake.answers["/repos/owner/empty/environments?per_page=100"] = (200, json.dumps({}))
+    assert github.list_environments("owner/empty") == []
+
+
+def test_dispatch_workflow(fake: FakeGitHub) -> None:
+    run_url = f"{fake.url}/owner/repo/actions/runs/999"
+    fake.answers["/repos/owner/repo/actions/workflows/42/dispatches"] = (200, json.dumps({"html_url": run_url}))
+    returned = github.dispatch_workflow("owner/repo", 42, ref="main", inputs={"env": "staging"})
+    assert returned == run_url
+    path, auth, raw_body = fake.raw_posts[0]
+    assert path == "/repos/owner/repo/actions/workflows/42/dispatches"
+    assert auth == "Bearer a-token"
+    assert json.loads(raw_body) == {"ref": "main", "return_run_details": True, "inputs": {"env": "staging"}}
+
+    # 204 No Content and non-GitHub html_url both fall back to "".
+    fake.answers["/repos/owner/repo/actions/workflows/deploy.yml/dispatches"] = (204, "")
+    assert github.dispatch_workflow("owner/repo", "deploy.yml", ref="main") == ""
+    assert json.loads(fake.raw_posts[1][2]) == {"ref": "main", "return_run_details": True}
+
+    fake.answers["/repos/owner/repo/actions/workflows/42/dispatches"] = (
+        200,
+        json.dumps({"html_url": "https://evil.example/run"}),
+    )
+    assert github.dispatch_workflow("owner/repo", 42, ref="main") == ""
+
+    fake.answers["/repos/owner/repo/actions/workflows/42/dispatches"] = (
+        403,
+        json.dumps({"message": "Resource not accessible by personal access token"}),
+    )
+    with pytest.raises(github.AccessError, match="Resource not accessible by personal access token"):
+        github.dispatch_workflow("owner/repo", 42, ref="main")
