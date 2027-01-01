@@ -55,7 +55,7 @@ dev = [
 ]
 # Only repoutils, which CI jobs that hold write-capable tokens install alone.
 repoutils = [
-    "repoutils>=0.7.0",
+    "repoutils>=0.7.1",
 ]
 # Playwright, for `just screenshots` and CI's take-screenshots action.
 screenshots = [

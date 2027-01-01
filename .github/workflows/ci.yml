@@ -51,7 +51,7 @@ jobs:
 
       # Installs the uv and just that the project pins, and runs `just sync`.
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.7.0
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.7.1
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -86,7 +86,7 @@ jobs:
 
       # Installs the uv and just that the project pins, and runs `just sync`.
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.7.0
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.7.1
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -133,7 +133,7 @@ jobs:
 
       # `just sync` comes after lock-check, as it would update uv.lock.
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.7.0
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.7.1
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -146,7 +146,7 @@ jobs:
 
       # For `just check`'s actions-lock-check.
       - name: Install gh-actions-lock
-        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.7.0
+        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.7.1
 
       # GH_TOKEN is the job's read-only token, which is all gh actions-lock
       # needs to verify each locked commit against the action's repository.
@@ -198,7 +198,7 @@ jobs:
 
     steps:
       - name: Push to GHCR
-        uses: sjktools/repoutils/.github/actions/ghcr-push@v0.7.0
+        uses: sjktools/repoutils/.github/actions/ghcr-push@v0.7.1
         with:
           artifact: docker-image
           archive: swactory-image.tar
@@ -230,7 +230,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.7.0
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.7.1
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -246,7 +246,7 @@ jobs:
       # summary, so it's there for fork and Dependabot PRs too.
       - name: Report and upload the coverage
         id: report
-        uses: sjktools/repoutils/.github/actions/coverage-report@v0.7.0
+        uses: sjktools/repoutils/.github/actions/coverage-report@v0.7.1
 
       # GitHub's API doesn't serve step summaries, so each step that writes one
       # copies it to step-summaries/ for this artifact.
@@ -295,7 +295,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
 
       - name: Post patch coverage to the PR
-        uses: sjktools/repoutils/.github/actions/post-patch-coverage@v0.7.0
+        uses: sjktools/repoutils/.github/actions/post-patch-coverage@v0.7.1
 
   # Posts the coverage job's figures as two commit statuses, always success:
   # coverage/project, with the change from the PR's base (or on main, the
@@ -326,7 +326,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
 
       - name: Post coverage as commit statuses
-        uses: sjktools/repoutils/.github/actions/post-coverage-status@v0.7.0
+        uses: sjktools/repoutils/.github/actions/post-coverage-status@v0.7.1
 
   # Lists the files over pyproject.toml's line limit, for information only, in
   # the job summary and, on PRs, as a github-actions[bot] comment edited in
@@ -348,7 +348,7 @@ jobs:
 
     steps:
       - name: List long files
-        uses: sjktools/repoutils/.github/actions/long-files@v0.7.0
+        uses: sjktools/repoutils/.github/actions/long-files@v0.7.1
 
       # GitHub's API doesn't serve step summaries, so each step that writes one
       # copies it to step-summaries/ for this artifact.
@@ -379,7 +379,7 @@ jobs:
 
     steps:
       - name: List added strings
-        uses: sjktools/repoutils/.github/actions/added-strings@v0.7.0
+        uses: sjktools/repoutils/.github/actions/added-strings@v0.7.1
 
       # GitHub's API doesn't serve step summaries, so each step that writes one
       # copies it to step-summaries/ for this artifact.
@@ -409,7 +409,7 @@ jobs:
       # variables, so the action's require-key default needs the key only on
       # main's runs and this repository's own non-Dependabot PRs.
       - name: Round-trip made-up secrets through secrets export
-        uses: sjktools/repoutils/.github/actions/export-secrets-test@v0.7.0
+        uses: sjktools/repoutils/.github/actions/export-secrets-test@v0.7.1
         with:
           export-key: ${{ vars.SECRETS_EXPORT_KEY }}
 
@@ -459,7 +459,7 @@ jobs:
       # commit as the artifact dependabot-fix.
       - name: Re-lock and sync dependency minimums
         id: fix
-        uses: sjktools/repoutils/.github/actions/dependabot-fix@v0.7.0
+        uses: sjktools/repoutils/.github/actions/dependabot-fix@v0.7.1
 
   # A fresh runner that runs no code from the Dependabot branch: it checks out
   # the PR head, and push-bundle fetches the bundled commit onto it, checks it
@@ -487,7 +487,7 @@ jobs:
       # at the PR head this run started from; if Dependabot has updated it, the
       # run Dependabot's push triggers redoes the fix.
       - name: Push the fix
-        uses: sjktools/repoutils/.github/actions/push-bundle@v0.7.0
+        uses: sjktools/repoutils/.github/actions/push-bundle@v0.7.1
         with:
           token: ${{ secrets.DEPENDABOT_FIX_TOKEN }}
           artifact: dependabot-fix
@@ -513,7 +513,7 @@ jobs:
           persist-credentials: false
 
       - name: Take the screenshots
-        uses: sjktools/repoutils/.github/actions/take-screenshots@v0.7.0
+        uses: sjktools/repoutils/.github/actions/take-screenshots@v0.7.1
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -545,6 +545,6 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Post the screenshots to the PR
-        uses: sjktools/repoutils/.github/actions/post-screenshots@v0.7.0
+        uses: sjktools/repoutils/.github/actions/post-screenshots@v0.7.1
         with:
           screenshots-token: ${{ secrets.SCREENSHOTS_TOKEN }}
