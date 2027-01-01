@@ -13,9 +13,18 @@ import pytest
 from swactory.cli import main as cli
 from swactory.protocol import WorkerSettings
 from swactory.worker import install, main
-from swactory.worker.client import CallError, Controller, RefusedError, ServiceToken, TokenError
+from swactory.worker.client import (
+    CallError,
+    ClaimReply,
+    Controller,
+    HeartbeatReply,
+    RefusedError,
+    ServiceToken,
+    TokenError,
+)
 from swactory.worker.process import CF_ACCESS_CLIENT_ID_VARIABLE, CF_ACCESS_CLIENT_SECRET_VARIABLE, TOKEN_VARIABLE
 from swactory.worker.repoutils import EnvironmentCache
+from swactory.worker.runner import Backoff, Settings, Stop, Timing
 from swactory.worker.store import Store
 
 ARGS = ["worker", "--repoutils", "true"]
@@ -307,27 +316,142 @@ def test_check_settings() -> None:
     assert "Max jobs" in (main.check_settings(WorkerSettings(99, False), system="linux", machine="x86_64") or "")
 
 
-def test_migrated_settings_sent_and_removed(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _installed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Run the worker as if from an installed release in tmp_path, returning its migrated settings file."""
     monkeypatch.setenv(TOKEN_VARIABLE, "token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    release = install.Paths().releases_dir / ("a" * 40)
+    monkeypatch.setattr(main, "__file__", str(release / "src/swactory/worker/main.py"))
     monkeypatch.setattr(EnvironmentCache, "_detect_bundled_version", lambda self: "")
     monkeypatch.setattr(main, "work", lambda *_args, **_kwargs: None)
-    migrated = tmp_path / install.MIGRATED_SETTINGS_FILE
+    migrated = install.Paths().migrated_settings_file
+    migrated.parent.mkdir(parents=True)
     migrated.write_text(json.dumps({"max_jobs": 2, "isolate": False}))
+    return migrated
+
+
+def test_migrated_settings_sent_and_removed(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    migrated = _installed(monkeypatch, tmp_path)
     server.answer = Answer(200, b'{"name":"box","enabled":true,"settings":{"max_jobs":2,"isolate":false}}')
-    assert cli([*ARGS, "--controller", server.url, "--directory", str(tmp_path)]) == 0
-    assert server.bodies == [{"initial_settings": {"max_jobs": 2, "isolate": False}}]
+    state = tmp_path / "state"
+    assert cli([*ARGS, "--controller", server.url, "--directory", str(state)]) == 0
+    assert server.bodies == [{"sha": "a" * 40, "initial_settings": {"max_jobs": 2, "isolate": False}}]
     assert not migrated.exists()
-    store = Store(tmp_path)
+    store = Store(state)
     try:
         assert store.get_settings() == WorkerSettings(2, False)
     finally:
         store.close()
 
 
+def test_migrated_settings_kept_for_an_older_controller(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    migrated = _installed(monkeypatch, tmp_path)
+    used: list[WorkerSettings | None] = []
+    monkeypatch.setattr(main, "work", lambda *_args, state, **_kwargs: used.append(state.current))
+    # A controller from before #52 sends no settings, and ignores initial ones.
+    server.answer = Answer(200, b'{"name":"box"}')
+    assert cli([*ARGS, "--controller", server.url, "--directory", str(tmp_path / "state")]) == 0
+    assert migrated.exists()
+    assert used == [WorkerSettings(2, False)]
+
+
+def test_a_worker_from_a_checkout_ignores_migrated_settings(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    migrated = _installed(monkeypatch, tmp_path)
+    monkeypatch.setattr(main, "__file__", str(tmp_path / "checkout/src/swactory/worker/main.py"))
+    server.answer = Answer(200, b'{"name":"box","settings":{"max_jobs":1,"isolate":true}}')
+    assert cli([*ARGS, "--controller", server.url, "--directory", str(tmp_path / "state")]) == 0
+    assert server.bodies == [{}]
+    assert migrated.exists()
+
+
+def test_refused_cached_settings(tmp_path: Path) -> None:
+    store = Store(tmp_path)
+    try:
+        store.set_settings(WorkerSettings(1, True))
+        state = main._SettingsState(store, None, check=lambda _s: "No microVMs here.")
+        assert (state.current, state.error) == (None, "No microVMs here.")
+    finally:
+        store.close()
+
+
+def test_refused_default_settings_from_an_older_controller(tmp_path: Path) -> None:
+    store = Store(tmp_path)
+    try:
+        state = main._SettingsState(store, None, check=lambda _s: "No microVMs here.")
+        assert state.apply(None) is True
+        assert (state.current, state.error) == (None, "No microVMs here.")
+        # Still refused, so nothing new to report.
+        assert state.apply(None) is False
+    finally:
+        store.close()
+
+
+class _RefusingController(Controller):
+    def __init__(self) -> None:
+        super().__init__("http://127.0.0.1:1", "token")
+
+    @override
+    def heartbeat(self, *, settings_error: str = "", initial_settings: WorkerSettings | None = None) -> HeartbeatReply:
+        raise RefusedError("HTTP 403")
+
+
+class _UnreachableController(Controller):
+    def __init__(self) -> None:
+        super().__init__("http://127.0.0.1:1", "token")
+
+    @override
+    def claim(
+        self, lease: str, *, settings_error: str = "", initial_settings: WorkerSettings | None = None
+    ) -> ClaimReply:
+        raise CallError("connection refused")
+
+
+def test_an_unreachable_claim_backs_off(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    store = Store(tmp_path)
+    try:
+        state = main._SettingsState(store, None)
+        state.apply(WorkerSettings(1, False))
+        backoff = Backoff(Timing())
+        settings = Settings(["true"], False, EnvironmentCache(tmp_path / "cache", ["true"]))
+        main._claim(_UnreachableController(), store, settings, Stop(), main._Threads(), backoff, state)
+        assert not backoff.is_due()
+        assert "Couldn't claim a job: connection refused" in caplog.text
+    finally:
+        store.close()
+
+
+def test_initial_settings_without_a_file(tmp_path: Path) -> None:
+    store = Store(tmp_path)
+    try:
+        state = main._SettingsState(store, None, initial=WorkerSettings(2, False))
+        state.apply(WorkerSettings(2, False))
+        assert state.pending_initial is None
+    finally:
+        store.close()
+
+
+def test_a_refused_heartbeat_backs_off(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    store = Store(tmp_path)
+    try:
+        state = main._SettingsState(store, None)
+        backoff = Backoff(Timing())
+        settings = Settings(["true"], True, EnvironmentCache(tmp_path / "cache", ["true"]))
+        main._heartbeat(_RefusingController(), state, settings, main._Threads(), backoff)
+        assert not backoff.is_due()
+        assert "The controller refused a heartbeat: HTTP 403" in caplog.text
+    finally:
+        store.close()
+
+
 @pytest.mark.parametrize("content", ["not-json", "[]", '{"max_jobs": 0, "isolate": true}'])
 def test_malformed_migrated_settings_ignored(tmp_path: Path, content: str) -> None:
-    (tmp_path / install.MIGRATED_SETTINGS_FILE).write_text(content)
-    assert main._read_migrated_settings(tmp_path) is None
+    path = tmp_path / install.MIGRATED_SETTINGS_FILE
+    path.write_text(content)
+    assert main._read_migrated_settings(path) is None
 
 
 def test_installed_worker_report(server: Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

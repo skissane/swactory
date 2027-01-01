@@ -385,6 +385,7 @@ An image from before releases has no installer, so it can't go back that far.
 The commit in a backup's name is the one that was being upgraded to.
 
 To roll a worker back, run `~/.local/share/swactory-worker/current/.venv/bin/swactory worker-install --target=<commit>`, which uses the release it kept, if it has.
+A worker from before its settings moved to the controller won't start without `--isolate` or `--on-host` in `SWACTORY_WORKER_OPTIONS`, so add the one you want back to `worker.env`, with any `--jobs`, before you roll back that far.
 
 ## Uninstalling
 

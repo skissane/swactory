@@ -109,9 +109,9 @@ class Paths:
         return self.data_dir / "python"
 
     @property
-    def state_dir(self) -> Path:
-        """The worker's default state directory."""
-        return self.home / ".local" / "state" / SERVICE
+    def migrated_settings_file(self) -> Path:
+        """Beside worker.env, so the worker finds it whatever its --directory or XDG_STATE_HOME."""
+        return self.env_file.with_name(MIGRATED_SETTINGS_FILE)
 
 
 class InstallError(Exception):
@@ -455,13 +455,12 @@ def prune_releases(system: System, paths: Paths, current: str) -> None:
 # --- Installing and uninstalling ----------------------------------------------------------------------------------
 
 
-def _extract_moved_options(options: Sequence[str]) -> tuple[list[str], WorkerSettings | None, Path | None]:
-    """Strip --isolate, --on-host and --jobs, returning remaining tokens, migrated settings, and --directory."""
+def _extract_moved_options(options: Sequence[str]) -> tuple[list[str], WorkerSettings | None]:
+    """Strip --isolate, --on-host and --jobs, returning the remaining options and the settings they gave, if any."""
     remaining: list[str] = []
     isolate = DEFAULT_WORKER_ISOLATE
     max_jobs = DEFAULT_WORKER_JOBS
     found_moved = False
-    directory: Path | None = None
     index = 0
     while index < len(options):
         token = options[index]
@@ -483,23 +482,17 @@ def _extract_moved_options(options: Sequence[str]) -> tuple[list[str], WorkerSet
             raw_jobs = token.partition("=")[2]
             if raw_jobs.isdecimal():
                 max_jobs = max(MIN_WORKER_JOBS, min(MAX_WORKER_JOBS, int(raw_jobs)))
-        elif token == "--directory" and index + 1 < len(options):
-            remaining.extend([token, options[index + 1]])
-            directory = Path(options[index + 1]).expanduser()
-            index += 1
-        elif token.startswith("--directory="):
-            remaining.append(token)
-            directory = Path(token.partition("=")[2]).expanduser()
         else:
             remaining.append(token)
         index += 1
     migrated = WorkerSettings(max_jobs=max_jobs, isolate=isolate) if found_moved else None
-    return remaining, migrated, directory
+    return remaining, migrated
 
 
 def _rewrite_env_options(text: str, remaining: Sequence[str]) -> str:
     """Update SWACTORY_WORKER_OPTIONS in worker.env text while keeping all other lines intact."""
-    replacement = f"SWACTORY_WORKER_OPTIONS={shlex.join(remaining)}\n" if remaining else "#SWACTORY_WORKER_OPTIONS=\n"
+    # In double quotes, which parse_env_file and systemd take off, so a lone quoted option keeps its own quotes.
+    replacement = f'SWACTORY_WORKER_OPTIONS="{shlex.join(remaining)}"\n' if remaining else "#SWACTORY_WORKER_OPTIONS=\n"
     out: list[str] = []
     for line in text.splitlines(keepends=True):
         stripped = line.strip()
@@ -522,13 +515,12 @@ def migrate_env_file(system: System, paths: Paths) -> None:
         tokens = shlex.split(raw_options)
     except ValueError as e:
         raise InstallError(f"{paths.env_file}: invalid SWACTORY_WORKER_OPTIONS: {e}") from None
-    remaining, migrated, directory = _extract_moved_options(tokens)
+    remaining, migrated = _extract_moved_options(tokens)
     if migrated is None:
         return
     replace_private_file(paths.env_file, _rewrite_env_options(text, remaining))
-    state_dir = directory if directory is not None else paths.state_dir
     payload = json.dumps({"max_jobs": migrated.max_jobs, "isolate": migrated.isolate}) + "\n"
-    replace_private_file(state_dir / MIGRATED_SETTINGS_FILE, payload)
+    replace_private_file(paths.migrated_settings_file, payload)
     system.say(
         f"Removed --isolate/--on-host/--jobs from {paths.env_file};"
         " the worker will report those settings to the controller on startup."

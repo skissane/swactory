@@ -47,9 +47,8 @@ def check_settings(settings: WorkerSettings, *, system: str | None = None, machi
     return None
 
 
-def _read_migrated_settings(directory: Path) -> WorkerSettings | None:
+def _read_migrated_settings(path: Path) -> WorkerSettings | None:
     """Read one-shot settings migrated from worker.env, if present and valid."""
-    path = directory / install.MIGRATED_SETTINGS_FILE
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -74,9 +73,9 @@ def _read_migrated_settings(directory: Path) -> WorkerSettings | None:
     return WorkerSettings(max_jobs=max_jobs, isolate=isolate)
 
 
-def _remove_migrated_settings(directory: Path) -> None:
+def _remove_migrated_settings(path: Path) -> None:
     with suppress(OSError):
-        (directory / install.MIGRATED_SETTINGS_FILE).unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
 
 
 class _Threads:
@@ -101,13 +100,14 @@ class _SettingsState:
     def __init__(
         self,
         store: Store,
-        directory: Path | None,
+        migrated: Path | None,
         *,
         initial: WorkerSettings | None = None,
         check: Callable[[WorkerSettings], str | None] = check_settings,
     ) -> None:
         self._store = store
-        self._directory = directory
+        # The file that worker-install left the settings in, which goes once the controller has them.
+        self._migrated = migrated
         self._check = check
         self.pending_initial = initial
         self.error = ""
@@ -122,19 +122,21 @@ class _SettingsState:
 
     def apply(self, received: WorkerSettings | None) -> bool:
         """Apply settings from a controller reply. Return True if a refusal error was newly raised."""
-        if self.pending_initial is not None:
-            self.pending_initial = None
-            if self._directory is not None:
-                _remove_migrated_settings(self._directory)
         if received is None:
+            # A controller from before #52, which ignores initial settings, so keep them for when it's upgraded.
             if self.current is None and not self.error:
-                fallback = WorkerSettings(DEFAULT_WORKER_JOBS, DEFAULT_WORKER_ISOLATE)
+                fallback = self.pending_initial or WorkerSettings(DEFAULT_WORKER_JOBS, DEFAULT_WORKER_ISOLATE)
                 if (err := self._check(fallback)) is None:
                     self.current = fallback
                 else:
                     self.error = err
                     return True
             return False
+        if self.pending_initial is not None:
+            # The controller has them now, and adopts them only if it has no settings of its own for this worker.
+            self.pending_initial = None
+            if self._migrated is not None:
+                _remove_migrated_settings(self._migrated)
         previous_error = self.error
         if (err := self._check(received)) is not None:
             self.error = err
@@ -163,14 +165,14 @@ def work(
     settings: Settings,
     stop: Stop,
     *,
-    directory: Path | None = None,
+    migrated: Path | None = None,
     check: Callable[[WorkerSettings], str | None] = check_settings,
     state: _SettingsState | None = None,
 ) -> None:
     """Run jobs according to the controller's settings until stop is requested and they've all stopped."""
     timing = settings.timing
     threads = _Threads()
-    live = state if state is not None else _SettingsState(store, directory, check=check)
+    live = state if state is not None else _SettingsState(store, migrated, check=check)
     for left in store.jobs():
         logger.info("Job %s: finishing what the worker left when it last stopped.", left.id)
         threads.start(f"job {left.id}", Runner(controller, store, settings, stop, left).resume)
@@ -352,8 +354,11 @@ def main(argv: list[str]) -> int:
         return 1
     cache = EnvironmentCache(args.repoutils_cache_dir, args.repoutils)
     version: WorkerVersion = {}
+    # Only an installed worker has settings that worker-install moved out of its worker.env.
+    migrated: Path | None = None
     if sha := install.own_release(install.Paths(), Path(__file__)):
         version["sha"] = sha
+        migrated = install.Paths().migrated_settings_file
     if bundled := cache.bundled_version():
         version["repoutils_version"] = bundled
     controller = Controller(args.controller, token or None, service_token, version=version)
@@ -363,7 +368,8 @@ def main(argv: list[str]) -> int:
         logger.error("%s", e)
         return 1
     try:
-        state = _SettingsState(store, args.directory, initial=_read_migrated_settings(args.directory))
+        initial = _read_migrated_settings(migrated) if migrated is not None else None
+        state = _SettingsState(store, migrated, initial=initial)
         try:
             reply = controller.heartbeat(settings_error=state.error, initial_settings=state.pending_initial)
         except (TokenError, RefusedError) as e:
@@ -384,7 +390,7 @@ def main(argv: list[str]) -> int:
             DEFAULT_WORKER_ISOLATE,
             repoutils_cache=cache,
         )
-        work(controller, store, settings, stop, directory=args.directory, state=state)
+        work(controller, store, settings, stop, state=state)
     finally:
         store.close()
     return 0

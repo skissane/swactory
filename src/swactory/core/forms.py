@@ -190,7 +190,8 @@ class WorkerSettingsForm(forms.ModelForm[Worker]):
         if any(field in self.changed_data for field in ("max_jobs", "isolate")):
             instance.settings_error = ""
         if commit:
-            instance.save()
+            # Only these, so as not to undo what the worker's heartbeats save meanwhile, such as its versions.
+            instance.save(update_fields=["max_jobs", "isolate", "settings_updated_at", "settings_error"])
         return instance
 
 

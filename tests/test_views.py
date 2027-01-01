@@ -8,6 +8,7 @@ from django.test import Client, override_settings
 from django.utils import timezone
 
 from swactory.core import jobs, views
+from swactory.core.forms import WorkerSettingsForm
 from swactory.core.models import Job, Portfolio, Worker
 
 # So that they can submit jobs for owner/repo.
@@ -355,6 +356,25 @@ def test_editing_worker_settings(client: Client, user: User) -> None:
     worker.refresh_from_db()
     assert (worker.max_jobs, worker.isolate, worker.settings_error) == (3, False, "")
     assert worker.settings_updated_at is not None
+
+    # Saving the same settings again keeps a refusal the worker reported meanwhile.
+    Worker.objects.filter(pk=worker.pk).update(settings_error="Still refused.")
+    assert client.post(path, {"max_jobs": "3"}).status_code == 302
+    worker.refresh_from_db()
+    assert worker.settings_error == "Still refused."
+
+
+def test_worker_settings_form_saves_only_its_fields() -> None:
+    worker = Worker.objects.create(name="mac")
+    form = WorkerSettingsForm({"max_jobs": "2", "isolate": "on"}, instance=Worker.objects.get(pk=worker.pk))
+    assert form.is_valid()
+    form.save(commit=False)
+    assert Worker.objects.get(pk=worker.pk).max_jobs == 1
+    # A heartbeat that lands before the save keeps its version.
+    Worker.objects.filter(pk=worker.pk).update(sha="a" * 40)
+    form.save()
+    worker.refresh_from_db()
+    assert (worker.max_jobs, worker.sha) == (2, "a" * 40)
 
 
 @pytest.mark.parametrize("path", ["", "log/", "updates/running/0/"])
