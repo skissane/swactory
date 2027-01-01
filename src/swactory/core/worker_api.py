@@ -162,7 +162,13 @@ class UpdateOut(Schema):
 
 
 def _record_version(worker: Worker, body: VersionIn) -> None:
-    """Replace the whole report, including when an older worker sends nothing."""
+    """Replace the whole report, including when an older worker sends nothing.
+
+    Only a change is saved, so that the heartbeats of a worker whose versions stay the same write nothing more, and
+    `version_reported_at` says when the worker began to report what it does now.
+    """
+    if (worker.sha, worker.repoutils_version) == (body.sha, body.repoutils_version):
+        return
     worker.sha = body.sha
     worker.repoutils_version = body.repoutils_version
     worker.version_reported_at = timezone.now() if body.sha or body.repoutils_version else None

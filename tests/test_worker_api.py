@@ -277,7 +277,12 @@ def test_version_snapshots(worker: Worker, post: Post) -> None:
     assert post("heartbeat", {"sha": sha, "repoutils_version": "1.2.3"}).status_code == 200
     worker.refresh_from_db()
     assert (worker.sha, worker.repoutils_version) == (sha, "1.2.3")
-    assert worker.version_reported_at
+    reported_at = worker.version_reported_at
+    assert reported_at
+    # The same report again leaves it as it was.
+    assert post("heartbeat", {"sha": sha, "repoutils_version": "1.2.3"}).status_code == 200
+    worker.refresh_from_db()
+    assert worker.version_reported_at == reported_at
     worker.enabled = False
     worker.save()
     assert post("claim", {"lease": LEASE, "repoutils_version": "1.3"}).status_code == 200

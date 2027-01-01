@@ -163,8 +163,9 @@ class EnvironmentCache:
     def _detect_bundled_version(self) -> str:
         bundled_bin = str(Path(sys.executable).parent / "repoutils")
         if self._bundled == [bundled_bin]:
-            with contextlib.suppress(importlib.metadata.PackageNotFoundError, OSError, UnicodeError):
-                return importlib.metadata.version("repoutils")
+            # A KeyError, or None, where the metadata has no Version, which is then unknown.
+            with contextlib.suppress(importlib.metadata.PackageNotFoundError, KeyError, OSError, UnicodeError):
+                return importlib.metadata.version("repoutils") or ""
         try:
             result = subprocess.run(
                 [*self._bundled, "--version"],

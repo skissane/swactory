@@ -36,6 +36,7 @@ class Worker(models.Model):
     last_seen_at = models.DateTimeField(null=True, blank=True, editable=False)
     sha = models.CharField(max_length=SHA_LENGTH, blank=True, default="", editable=False)
     repoutils_version = models.CharField(max_length=MAX_REPOUTILS_REF_LENGTH, blank=True, default="", editable=False)
+    # When it began to report its current sha and repoutils_version, or null if it reports neither.
     version_reported_at = models.DateTimeField(null=True, blank=True, editable=False)
     # The SHA-256 of its API token (see `worker_tokens`), or null if it has none.
     token_hash = models.CharField(max_length=64, unique=True, null=True, editable=False)

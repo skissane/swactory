@@ -429,10 +429,17 @@ def test_bundled_version_of_a_missing_or_own_repoutils(tmp_path: Path, monkeypat
     missing = EnvironmentCache(tmp_path / "cache", [str(tmp_path / "missing")])
     assert missing.prepare("bundled", "", lambda _: None, lambda: False).resolved == ""
     own = str(Path(sys.executable).parent / "repoutils")
-    for version, expected in (("1.2.3", "1.2.3"), ("not a version", "")):
+    # None is what importlib.metadata gives for metadata without a Version, where later Pythons raise KeyError.
+    for version, expected in (("1.2.3", "1.2.3"), ("not a version", ""), (None, "")):
         monkeypatch.setattr(importlib.metadata, "version", lambda _name, version=version: version)
         cache = EnvironmentCache(tmp_path / "cache", [own])
         assert cache.prepare("bundled", "", lambda _: None, lambda: False).resolved == expected
+
+    def no_version(_name: str) -> str:
+        raise KeyError("Version")
+
+    monkeypatch.setattr(importlib.metadata, "version", no_version)
+    assert EnvironmentCache(tmp_path / "cache", [own]).bundled_version() == ""
 
 
 def test_an_install_without_repoutils_is_an_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
