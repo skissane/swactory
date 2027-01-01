@@ -44,6 +44,12 @@
                                     {% else %}
                                         <span class="status status-lost">Not connected</span>
                                     {% endif %}
+                                    {% if worker.linger_off %}
+                                        <div class="repo-error" role="alert">
+                                            <span class="badge badge-warn">Linger off</span>
+                                            Systemd stops this worker whenever its user logs out. On its machine, run <code>sudo loginctl enable-linger "$USER"</code>.
+                                        </div>
+                                    {% endif %}
                                 </td>
                                 <td>
                                     <div>

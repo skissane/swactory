@@ -257,6 +257,9 @@ On Linux, also run this, which keeps the worker running while you're logged out:
 sudo loginctl enable-linger "$USER"
 ```
 
+Without it, systemd stops the worker whenever your last login session ends, and starts it again when you next log in.
+`worker-install` warns you if linger is off, and so does the Workers page, for as long as the worker reports that it is.
+
 On macOS, a launchd agent runs only while you're logged in.
 
 The Workers page shows the worker as connected within a few seconds.

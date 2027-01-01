@@ -320,6 +320,11 @@ def test_the_list_of_workers(client: Client) -> None:
     Worker.objects.create(name="old", last_seen_at=timezone.now() - timedelta(hours=1), enabled=False)
     job = start(busy)
     html = page(client, "/workers/")
+    assert "Linger off" not in html
+    Worker.objects.filter(name="old").update(linger_off=True)
+    html = page(client, "/workers/")
+    assert html.count("Linger off") == 1
+    assert "sudo loginctl enable-linger" in html
     assert html.count("Not connected") == 2
     assert html.count("Connected") == 1
     assert "Never" in html

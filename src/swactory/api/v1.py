@@ -74,6 +74,7 @@ class WorkerOut(Schema):
     upgrade_target_sha: str
     upgrade_requested_at: datetime | None
     self_upgrades: bool = Field(description="Whether it upgrades itself when asked to, as workers from before can't.")
+    linger_off: bool = Field(description="Whether systemd stops it when its user logs out, as linger is off.")
     is_connected: bool = Field(description="Whether it called lately, as a worker does every few seconds.")
 
 

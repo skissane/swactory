@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import plistlib
+import pwd
 import re
 import shlex
 import shutil
@@ -65,6 +66,10 @@ SERVICE_PATH = {
     "linux": "%h/.local/bin:/usr/local/bin:/usr/bin:/bin",
     "darwin": "{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 }
+# Where systemd-logind keeps an empty file for each user with linger on, and the directory that only systemd makes.
+LINGER_DIR = Path("/var/lib/systemd/linger")
+SYSTEMD_RUNTIME_DIR = Path("/run/systemd/system")
+ENABLE_LINGER = 'sudo loginctl enable-linger "$USER"'
 
 
 @dataclasses.dataclass(frozen=True)
@@ -112,6 +117,23 @@ class Paths:
     def migrated_settings_file(self) -> Path:
         """Beside worker.env, so the worker finds it whatever its --directory or XDG_STATE_HOME."""
         return self.env_file.with_name(MIGRATED_SETTINGS_FILE)
+
+
+def linger_off(
+    user: str | None = None, *, linger_dir: Path = LINGER_DIR, runtime_dir: Path = SYSTEMD_RUNTIME_DIR
+) -> bool:
+    """Whether systemd runs this machine but stops user's services when they log out, as it does without linger.
+
+    ``user`` defaults to the one this process runs as.
+    It says False when it can't tell, so that a warning is never wrong.
+    """
+    try:
+        if not runtime_dir.is_dir():
+            return False
+        name = pwd.getpwuid(os.getuid()).pw_name if user is None else user
+        return not (linger_dir / name).exists()
+    except KeyError, OSError:
+        return False
 
 
 class InstallError(Exception):
@@ -182,6 +204,9 @@ class System:
         if len(body) > limit:
             raise InstallError(f"{url}: more than {limit} bytes")
         return body
+
+    def linger_off(self) -> bool:
+        return linger_off()
 
     def ask(self, prompt: str) -> str:
         return input(prompt)
@@ -534,6 +559,11 @@ def start_systemd(system: System, paths: Paths) -> None:
     system.run(["systemctl", "--user", "enable", "--quiet", SERVICE])
     system.run(["systemctl", "--user", "restart", SERVICE])
     system.say(f"The worker has started. See its log with: journalctl --user -u {SERVICE} -f")
+    if system.linger_off():
+        system.say(
+            "Warning: linger is off, so systemd stops the worker whenever you log out."
+            f" Keep it running with: {ENABLE_LINGER}"
+        )
 
 
 def stop_launchd(system: System) -> bool:

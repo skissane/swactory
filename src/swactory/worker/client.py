@@ -4,7 +4,7 @@ import http.client
 import json
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any, NamedTuple, override
 
 from swactory.protocol import WorkerSettings, WorkerVersion, is_full_sha
@@ -105,8 +105,11 @@ class Controller:
         service_token: ServiceToken | None = None,
         *,
         version: WorkerVersion | None = None,
+        linger_off: Callable[[], bool] | None = None,
     ) -> None:
         self._version: WorkerVersion = version or {}
+        # Checked at each report, so that the controller's warning goes once linger is on.
+        self._linger_off = linger_off
         self._url = url.rstrip("/")
         self._headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         if token is not None:
@@ -129,6 +132,8 @@ class Controller:
         upgrade_error: str = "",
     ) -> dict[str, Any]:
         body: dict[str, Any] = {**self._version}
+        if self._linger_off is not None and self._linger_off():
+            body["linger_off"] = True
         if settings_error:
             body["settings_error"] = settings_error
         if initial_settings is not None:

@@ -326,6 +326,16 @@ def test_empty_heartbeat(worker: Worker, client: Client) -> None:
     assert response.status_code == 200
 
 
+def test_linger_off(worker: Worker, post: Post) -> None:
+    assert post("heartbeat", {"linger_off": True}).status_code == 200
+    worker.refresh_from_db()
+    assert worker.linger_off
+    # A report without it, as from a worker whose linger is now on, or an older one, clears it.
+    assert post("claim", {"lease": LEASE}).status_code == 200
+    worker.refresh_from_db()
+    assert not worker.linger_off
+
+
 def test_settings_error_and_initial_settings(worker: Worker, post: Post) -> None:
     response = post(
         "heartbeat",
