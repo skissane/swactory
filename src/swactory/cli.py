@@ -17,7 +17,7 @@ def main(argv: list[str] | None = None) -> int:
     if args[:1] == ["worker-install"]:
         return worker_install.main(args[1:])
     if args[:1] == ["worker-service"]:
-        return worker_install.service_main(args[1:])
+        return worker_install.service_main(args[1:], worker.main)
     os.environ.setdefault("DJANGO_SETTINGS_MODULE", "swactory.settings")
     execute_from_command_line(["swactory", *args])
     return 0

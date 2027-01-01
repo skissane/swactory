@@ -65,6 +65,10 @@ Its lists come as `{"count": ..., "items": [...]}`, in a stable order, and take 
 Anyone logged in can read it, and see its docs at `/api/v1/docs`.
 A script or service elsewhere reads it through Cloudflare Access with a service token, as [the deployment guide](docs/deployment.md#the-rest-api-through-access) describes.
 
+The Workers page shows each worker's release commit and bundled repoutils version.
+It warns when the worker and controller run different commits, but the worker can still take jobs.
+Workers running from a checkout show an unknown commit.
+
 A worker calls the API under `/api/worker/` with its own token, which you make in the admin, or with this command:
 
 ```sh

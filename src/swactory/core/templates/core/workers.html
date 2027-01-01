@@ -16,6 +16,8 @@
                         <tr>
                             <th>Worker</th>
                             <th>Connection</th>
+                            <th>Commit</th>
+                            <th>Bundled repoutils</th>
                             <th>Last seen</th>
                             <th>Running</th>
                         </tr>
@@ -34,6 +36,8 @@
                                         <span class="status status-lost">Not connected</span>
                                     {% endif %}
                                 </td>
+                                <td>{% include "core/_worker_commit.html" %}</td>
+                                <td>{{ worker.repoutils_version|default:"unknown" }}</td>
                                 <td>
                                     {% if worker.last_seen_at %}
                                         {% include "core/_time.html" with time=worker.last_seen_at %}

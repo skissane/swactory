@@ -181,7 +181,7 @@ def workers(request: HttpRequest) -> HttpResponse:
     jobs.expire_leases()
     running = Job.objects.filter(status__in=[Job.Status.RUNNING, Job.Status.CANCELLING]).defer("result")
     found = Worker.objects.prefetch_related(Prefetch("jobs", queryset=running, to_attr="running"))
-    return render(request, "core/workers.html", {"workers": found})
+    return render(request, "core/workers.html", {"workers": found, "commit_base": settings.SWACTORY_COMMIT_URL_BASE})
 
 
 @require_safe

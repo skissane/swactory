@@ -13,6 +13,8 @@ import urllib.parse
 from collections.abc import Callable
 from pathlib import Path
 
+from swactory.protocol import WorkerVersion
+from swactory.worker import install
 from swactory.worker.client import CallError, Controller, RefusedError, ServiceToken, TokenError
 from swactory.worker.process import CF_ACCESS_CLIENT_ID_VARIABLE, CF_ACCESS_CLIENT_SECRET_VARIABLE, TOKEN_VARIABLE
 from swactory.worker.repoutils import EnvironmentCache
@@ -193,7 +195,13 @@ def main(argv: list[str]) -> int:
             CF_ACCESS_CLIENT_SECRET_VARIABLE,
         )
         return 1
-    controller = Controller(args.controller, token or None, service_token)
+    cache = EnvironmentCache(args.repoutils_cache_dir, args.repoutils)
+    version: WorkerVersion = {}
+    if sha := install.own_release(install.Paths(), Path(__file__)):
+        version["sha"] = sha
+    if bundled := cache.bundled_version():
+        version["repoutils_version"] = bundled
+    controller = Controller(args.controller, token or None, service_token, version=version)
     try:
         logger.info("Connected to %s as %s.", args.controller, controller.heartbeat())
     except (TokenError, RefusedError) as e:
@@ -211,7 +219,6 @@ def main(argv: list[str]) -> int:
     except (InUseError, OSError) as e:
         logger.error("%s", e)
         return 1
-    cache = EnvironmentCache(args.repoutils_cache_dir, args.repoutils)
     settings = Settings(
         args.repoutils,
         args.isolate,

@@ -1,4 +1,5 @@
 import http.server
+import json
 import shutil
 import signal
 import sys
@@ -10,9 +11,10 @@ from typing import NamedTuple, override
 import pytest
 
 from swactory.cli import main as cli
-from swactory.worker import main
+from swactory.worker import install, main
 from swactory.worker.client import CallError, Controller, RefusedError, ServiceToken, TokenError
 from swactory.worker.process import CF_ACCESS_CLIENT_ID_VARIABLE, CF_ACCESS_CLIENT_SECRET_VARIABLE, TOKEN_VARIABLE
+from swactory.worker.repoutils import EnvironmentCache
 from swactory.worker.store import Store
 
 ARGS = ["worker", "--isolate", "--repoutils", "true"]
@@ -29,6 +31,7 @@ class Server:
 
     def __init__(self) -> None:
         self.answer = Answer(200)
+        self.bodies: list[dict[str, str]] = []
         self.paths: list[str] = []
         self.headers: list[dict[str, str]] = []
         outer = self
@@ -37,7 +40,7 @@ class Server:
             def do_POST(self) -> None:
                 outer.paths.append(self.path)
                 outer.headers.append({name.lower(): value for name, value in self.headers.items()})
-                self.rfile.read(int(self.headers["Content-Length"]))
+                outer.bodies.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 self.send_response(outer.answer.status)
                 if outer.answer.location is not None:
                     self.send_header("Location", outer.answer.location)
@@ -204,12 +207,14 @@ def test_running(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
         assert signal.getsignal(signal.SIGINT) not in (signal.SIG_IGN, signal.default_int_handler)
         used.append(args[-1])
 
+    monkeypatch.setattr(EnvironmentCache, "_detect_bundled_version", lambda self: "")
     monkeypatch.setattr(main, "work", work)
     assert cli(args) == 0
     store = Store(tmp_path)
     assert cli(args) == 1
     store.close()
     assert cli(args) == 0
+    assert server.bodies[0] == {}
     assert used == [3, 3]
     assert server.headers[0]["cf-access-client-id"] == "id.access"
 
@@ -251,3 +256,23 @@ def test_cache_directory_and_required_uv(
     with pytest.raises(SystemExit):
         main._parse_args(["--controller", "https://example.com", "--isolate", "--repoutils", "true"])
     assert "needs uv on PATH" in capsys.readouterr().err
+
+
+def test_version_on_heartbeat_and_claim(server: Server) -> None:
+    server.answer = Answer(200, b'{"name":"box","job":null}')
+    controller = Controller(server.url, "token", version={"sha": "a" * 40, "repoutils_version": "0.7.1"})
+    controller.heartbeat()
+    controller.claim("lease")
+    report = {"sha": "a" * 40, "repoutils_version": "0.7.1"}
+    assert server.bodies == [report, {**report, "lease": "lease"}]
+
+
+def test_installed_worker_report(server: Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv(TOKEN_VARIABLE, "token")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    release = install.Paths().releases_dir / ("a" * 40)
+    monkeypatch.setattr(main, "__file__", str(release / "src/swactory/worker/main.py"))
+    monkeypatch.setattr(EnvironmentCache, "_detect_bundled_version", lambda self: "1.2.3")
+    server.answer = Answer(401)
+    assert cli([*ARGS, "--controller", server.url]) == 1
+    assert server.bodies == [{"sha": "a" * 40, "repoutils_version": "1.2.3"}]

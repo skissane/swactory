@@ -14,12 +14,14 @@ from django.core.validators import MaxValueValidator, MinValueValidator, RegexVa
 from django.db import models
 from django.utils import timezone
 
+from swactory.core import version
 from swactory.protocol import (
     LEASE_DURATION,
     MAX_REPOUTILS_REF_LENGTH,
     MAX_REPOUTILS_RESOLVED_LENGTH,
     REPOUTILS_REPOSITORY,
     REPOUTILS_SOURCES,
+    SHA_LENGTH,
     is_full_sha,
     validate_repoutils,
 )
@@ -32,6 +34,10 @@ class Worker(models.Model):
     enabled = models.BooleanField(default=True, help_text="Whether it may take new jobs.")
     created_at = models.DateTimeField(auto_now_add=True)
     last_seen_at = models.DateTimeField(null=True, blank=True, editable=False)
+    sha = models.CharField(max_length=SHA_LENGTH, blank=True, default="", editable=False)
+    repoutils_version = models.CharField(max_length=MAX_REPOUTILS_REF_LENGTH, blank=True, default="", editable=False)
+    # When it began to report its current sha and repoutils_version, or null if it reports neither.
+    version_reported_at = models.DateTimeField(null=True, blank=True, editable=False)
     # The SHA-256 of its API token (see `worker_tokens`), or null if it has none.
     token_hash = models.CharField(max_length=64, unique=True, null=True, editable=False)
     cf_access_client_id = models.CharField(
@@ -60,6 +66,12 @@ class Worker(models.Model):
     @override
     def __str__(self) -> str:
         return self.name
+
+    @property
+    def is_out_of_date(self) -> bool:
+        """Compare all available digits, as an image tag may abbreviate the controller commit."""
+        running = version.running_sha()
+        return bool(self.sha and running) and not self.sha.startswith(running.lower())
 
     @property
     def is_connected(self) -> bool:

@@ -17,6 +17,7 @@ import pytest
 
 from swactory import cli
 from swactory.worker import install
+from swactory.worker import main as worker_main
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 OLDER = "fedcba9876543210fedcba9876543210fedcba98"
@@ -455,7 +456,7 @@ def test_the_command_line() -> None:
     main.assert_called_once_with(["--target", COMMIT])
     with mock.patch.object(install, "service_main", return_value=6) as service:
         assert cli.main(["worker-service", "worker.env"]) == 6
-    service.assert_called_once_with(["worker.env"])
+    service.assert_called_once_with(["worker.env"], worker_main.main)
 
 
 class Response(io.BytesIO):

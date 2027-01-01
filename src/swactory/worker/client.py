@@ -7,6 +7,8 @@ import urllib.request
 from collections.abc import Sequence
 from typing import Any, NamedTuple, override
 
+from swactory.protocol import WorkerVersion
+
 TIMEOUT = 30.0
 # Cloudflare's Browser Integrity Check refuses urllib's own User-Agent, Python-urllib, with "error code: 1010".
 USER_AGENT = "swactory-worker"
@@ -57,7 +59,15 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
 class Controller:
     """The controller at url, which knows the worker by its token or, with none, by its service token."""
 
-    def __init__(self, url: str, token: str | None, service_token: ServiceToken | None = None) -> None:
+    def __init__(
+        self,
+        url: str,
+        token: str | None,
+        service_token: ServiceToken | None = None,
+        *,
+        version: WorkerVersion | None = None,
+    ) -> None:
+        self._version: WorkerVersion = version or {}
         self._url = url.rstrip("/")
         self._headers = {"Content-Type": "application/json", "User-Agent": USER_AGENT}
         if token is not None:
@@ -75,11 +85,11 @@ class Controller:
 
     def heartbeat(self) -> str:
         """The name that the controller knows this worker by."""
-        return str(self._post("heartbeat", {})["name"])
+        return str(self._post("heartbeat", {**self._version})["name"])
 
     def claim(self, lease: str) -> dict[str, Any] | None:
         """A job to run, if there is one."""
-        job: dict[str, Any] | None = self._post("claim", {"lease": lease})["job"]
+        job: dict[str, Any] | None = self._post("claim", {**self._version, "lease": lease})["job"]
         return job
 
     def update(

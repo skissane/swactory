@@ -30,7 +30,7 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from swactory.worker import main as worker
+from swactory.protocol import is_full_sha
 
 REPOSITORY = "skissane/swactory"
 BRANCH = "main"
@@ -41,7 +41,6 @@ HTTP_TIMEOUT = 60
 MAX_TARBALL_BYTES = 64 * 1024 * 1024
 SERVICE = "swactory-worker"
 LAUNCHD_LABEL = "io.github.skissane.swactory-worker"
-FULL_SHA = re.compile(r"[0-9a-f]{40}")
 CONTROLLER = re.compile(r"https?://[^\s\"'\\\\$]+")
 TOKEN = re.compile(r"[A-Za-z0-9_-]+")
 CLIENT_ID = re.compile(r"[A-Za-z0-9._-]+")
@@ -303,7 +302,7 @@ def main_head(system: System) -> str:
     url = f"{GITHUB_API}/repos/{REPOSITORY}/commits/{BRANCH}"
     body = system.http_get(url, {"Accept": "application/vnd.github.sha", "X-GitHub-Api-Version": "2022-11-28"}, 1024)
     sha = body.decode(errors="replace").strip()
-    if not FULL_SHA.fullmatch(sha):
+    if not is_full_sha(sha):
         raise InstallError(f"{url}: not a commit")
     return sha
 
@@ -312,7 +311,7 @@ def own_release(paths: Paths, source: Path) -> str | None:
     """The commit of the release that ``source`` (a file of this package) is in, or None if it's in none."""
     releases = paths.releases_dir.resolve()
     for parent in source.resolve().parents:
-        if parent.parent == releases and FULL_SHA.fullmatch(parent.name):
+        if parent.parent == releases and is_full_sha(parent.name):
             return parent.name
     return None
 
@@ -490,7 +489,7 @@ def set_up(system: System, paths: Paths, commit: str) -> None:
 
 def install(args: argparse.Namespace, system: System, paths: Paths, source: Path) -> int:
     """Install ``--target`` or ``main``'s head, handing over to its release unless this is it."""
-    if args.target is not None and not FULL_SHA.fullmatch(args.target):
+    if args.target is not None and not is_full_sha(args.target):
         raise InstallError(f"--target: {args.target}: not a full commit SHA")
     commit = args.target or main_head(system)
     if own_release(paths, source) == commit:
@@ -563,7 +562,7 @@ def main(
 # --- worker-service -----------------------------------------------------------------------------------------------
 
 
-def service_main(argv: Sequence[str], run_worker: Callable[[list[str]], int] = worker.main) -> int:
+def service_main(argv: Sequence[str], run_worker: Callable[[list[str]], int]) -> int:
     """``swactory worker-service ENV_FILE``: run the worker with the settings in ``ENV_FILE``, as launchd does."""
     if len(argv) != 1 or argv[0].startswith("-"):
         print("usage: swactory worker-service ENV_FILE", file=sys.stderr)

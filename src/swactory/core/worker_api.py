@@ -12,7 +12,7 @@ from django.utils import timezone
 from ninja import Field, Router, Schema
 from ninja.errors import HttpError
 from ninja.security import HttpBearer
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, field_validator
 
 from swactory import protocol
 from swactory.core import cf_access, jobs, worker_tokens
@@ -92,7 +92,26 @@ class WorkerOut(Schema):
     enabled: bool = Field(description="Whether it may take new jobs.")
 
 
-class ClaimIn(Schema):
+class VersionIn(Schema):
+    sha: str = Field(default="", max_length=protocol.SHA_LENGTH)
+    repoutils_version: str = Field(default="", max_length=protocol.MAX_REPOUTILS_REF_LENGTH)
+
+    @field_validator("sha")
+    @classmethod
+    def validate_sha(cls, value: str) -> str:
+        if not protocol.is_full_sha(value):
+            raise ValueError("Expected a full commit SHA.")
+        return value
+
+    @field_validator("repoutils_version")
+    @classmethod
+    def validate_version(cls, value: str) -> str:
+        if not protocol.is_valid_version(value):
+            raise ValueError("Expected a PyPI version.")
+        return value
+
+
+class ClaimIn(VersionIn):
     lease: Lease
 
 
@@ -142,9 +161,24 @@ class UpdateOut(Schema):
     cancel: bool = Field(description="Whether the worker should stop the command.")
 
 
+def _record_version(worker: Worker, body: VersionIn) -> None:
+    """Replace the whole report, including when an older worker sends nothing.
+
+    Only a change is saved, so that the heartbeats of a worker whose versions stay the same write nothing more, and
+    `version_reported_at` says when the worker began to report what it does now.
+    """
+    if (worker.sha, worker.repoutils_version) == (body.sha, body.repoutils_version):
+        return
+    worker.sha = body.sha
+    worker.repoutils_version = body.repoutils_version
+    worker.version_reported_at = timezone.now() if body.sha or body.repoutils_version else None
+    worker.save(update_fields=["sha", "repoutils_version", "version_reported_at"])
+
+
 @router.post("/heartbeat", response=WorkerOut)
-def heartbeat(request: WorkerRequest) -> Worker:
+def heartbeat(request: WorkerRequest, body: VersionIn | None = None) -> Worker:
     """Say that the worker is up, when it has nothing else to say."""
+    _record_version(request.auth, body or VersionIn())
     return request.auth
 
 
@@ -154,6 +188,7 @@ def claim(request: WorkerRequest, body: ClaimIn) -> dict[str, Job | None]:
 
     Claiming again with the same lease gives the same job.
     """
+    _record_version(request.auth, body)
     try:
         return {"job": jobs.claim(request.auth, body.lease)}
     except jobs.LeaseError as e:
