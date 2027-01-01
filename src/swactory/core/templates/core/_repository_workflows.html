@@ -4,17 +4,16 @@
         {% if cache.fetched_at %}Showing cached results.{% endif %}
     </p>
 {% endif %}
-{% if cache.refreshing_since or cache.error %}
-    <button type="button"
-            hx-post="{{ request.path }}"
-            hx-target="closest .item-pages">Reload workflows</button>
-    {% if cache.refreshing_since %}<span role="status">Refresh in progress…</span>{% endif %}
+{% if not cache.fetched_at %}
+    {% include "core/_workflows_refresh_button.html" %}
 {% endif %}
+{% if cache.refreshing_since %}<span role="status">Refresh in progress…</span>{% endif %}
 {% if cache.fetched_at %}
     <section>
         <h3>
             Workflows
             <a class="section-link" href="{{ actions_url }}">View on GitHub</a>
+            {% include "core/_workflows_refresh_button.html" %}
         </h3>
         {% for entry in entries %}
             <div class="open-item">
