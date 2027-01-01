@@ -51,6 +51,7 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path("workers/upgrade/", views.upgrade_all_workers, name="upgrade_all_workers"),
     path("workers/<int:worker_id>/settings/", views.edit_worker, name="edit_worker"),
     path("workers/<int:worker_id>/upgrade/", views.upgrade_worker, name="upgrade_worker"),
+    path("workers/<int:worker_id>/upgrade/cancel/", views.cancel_worker_upgrade, name="cancel_worker_upgrade"),
     path("upgrade/", upgrade_views.page, name="upgrade"),
     path("upgrade/status/", upgrade_views.status, name="upgrade_status"),
     path("upgrade/start/", upgrade_views.start, name="upgrade_start"),

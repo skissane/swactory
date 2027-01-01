@@ -538,11 +538,22 @@ def test_worker_upgrade_views(client: Client, admin_client: Client, user: User) 
         assert outdated.upgrade_requested_at is not None
         assert outdated.upgrade_error == ""
 
-        # Pending state shows Upgrading and hides Upgrade / Upgrade all.
+        # Pending state shows Upgrading and Cancel, and hides Upgrade / Upgrade all.
         pending_html = page(admin_client, "/workers/")
         assert "Upgrading" in pending_html
         assert 'aria-label="Upgrade old-box"' not in pending_html
+        assert 'aria-label="Cancel the upgrade of old-box"' in pending_html
         assert "Upgrade all" not in pending_html
+        assert 'aria-label="Cancel the upgrade of old-box"' not in page(client, "/workers/")
+
+        # Cancel is staff-only, and withdraws the request so that Upgrade is offered again.
+        assert client.post(f"/workers/{outdated.pk}/upgrade/cancel/").status_code == 403
+        resp = admin_client.post(f"/workers/{outdated.pk}/upgrade/cancel/")
+        assert (resp.status_code, resp.headers["Location"]) == (302, "/workers/")
+        cancelled = Worker.objects.get(pk=outdated.pk)
+        assert (cancelled.upgrade_target_sha, cancelled.upgrade_requested_at) == ("", None)
+        assert 'aria-label="Upgrade old-box"' in page(admin_client, "/workers/")
+        assert admin_client.post(f"/workers/{outdated.pk}/upgrade/").status_code == 302
 
         # Up-to-date and unknown-SHA workers are untouched by single POST.
         assert admin_client.post(f"/workers/{current.pk}/upgrade/").status_code == 302

@@ -283,7 +283,6 @@ def test_the_release_sets_up_launchd(tmp_path: Path) -> None:
     ]
     assert agent["KeepAlive"] == {"SuccessfulExit": False}
     assert agent["ExitTimeOut"] == 90
-    assert agent["AbandonProcessGroup"] is True
     assert agent["EnvironmentVariables"]["PATH"].startswith(f"{tmp_path}/.local/bin:/opt/homebrew/bin:")
     assert agent["StandardErrorPath"] == str(paths.log_file)
     assert paths.log_file.parent.is_dir()

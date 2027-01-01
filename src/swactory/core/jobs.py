@@ -110,10 +110,12 @@ def _change(job: Job, status: Job.Status, **fields: Any) -> Job:
     return job
 
 
-def claim(worker: Worker, lease: str) -> Job | None:
+def claim(worker: Worker, lease: str, *, upgrades: bool = False) -> Job | None:
     """Give worker the oldest queued job, if there is one and the worker is enabled.
 
     It passes over a job whose repository has left every portfolio since someone submitted it.
+    A worker that upgrades itself gets no job while staff have asked it to upgrade, so that it can finish its jobs
+    and upgrade; one too old to say that it upgrades itself goes on taking jobs, as it would never upgrade.
 
     The worker makes up lease, a new secret for each claim. If it never gets
     the answer, it claims again with the same lease, and gets the same job.
@@ -123,7 +125,10 @@ def claim(worker: Worker, lease: str) -> Job | None:
             if earlier.status not in _ACTIVE:
                 raise LeaseError(f"This lease was for job {earlier.pk}, which is {earlier.status}.")
             return earlier
-        if not Worker.objects.filter(pk=worker.pk, enabled=True, upgrade_target_sha="").exists():
+        takes = Worker.objects.filter(pk=worker.pk, enabled=True)
+        if upgrades:
+            takes = takes.filter(upgrade_target_sha="")
+        if not takes.exists():
             return None
         allowed = PortfolioRepository.objects.values("name")
         queued = Job.objects.filter(status=_Status.QUEUED, repository__in=allowed)

@@ -208,6 +208,17 @@ def upgrade_worker(request: HttpRequest, worker_id: int) -> HttpResponse:
 
 
 @require_POST
+def cancel_worker_upgrade(request: HttpRequest, worker_id: int) -> HttpResponse:
+    """Withdraw a worker's pending upgrade, such as for a worker too old to act on it, or one that's offline.
+
+    A worker that has already started its upgrade finishes it.
+    """
+    check_staff(request)
+    Worker.objects.filter(pk=worker_id).update(upgrade_target_sha="", upgrade_requested_at=None)
+    return redirect("workers")
+
+
+@require_POST
 def upgrade_all_workers(request: HttpRequest) -> HttpResponse:
     """Ask every out-of-date worker to upgrade to the controller's running commit."""
     check_staff(request)

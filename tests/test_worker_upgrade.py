@@ -28,9 +28,15 @@ def test_start_upgrade_linux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     assert not upgrade.result_path(tmp_path).exists()
     cmd = run.call_args.args[0]
-    assert cmd[:4] == ["systemd-run", "--user", "--collect", "--setenv=PATH=/custom/bin:/usr/bin"]
-    assert cmd[4] == "--"
-    assert cmd[5:] == [
+    assert cmd[:5] == [
+        "systemd-run",
+        "--user",
+        "--collect",
+        f"--unit={upgrade.UNIT}",
+        "--setenv=PATH=/custom/bin:/usr/bin",
+    ]
+    assert cmd[5] == "--"
+    assert cmd[6:] == [
         str(Path(sys.executable).parent / "swactory"),
         "worker-upgrade",
         "--target",
@@ -174,14 +180,54 @@ def test_upgrade_state_edge_cases(tmp_path: Path) -> None:
     assert upg.launched_target is None
 
 
-def test_upgrade_state_timeout(tmp_path: Path) -> None:
+def test_upgrade_state_waits_for_a_slow_upgrade(tmp_path: Path) -> None:
     from swactory.worker.main import _UpgradeState  # noqa: PLC0415
 
     now = [100.0]
-    upg = _UpgradeState("a" * 40, tmp_path, timeout=10.0, clock=lambda: now[0])
+    running = [True]
+    upg = _UpgradeState("a" * 40, tmp_path, timeout=10.0, clock=lambda: now[0], running=lambda _p: running[0])
     upg.apply(TARGET)
     assert upg.tick(0, lambda _t, _d: None) is False
+    # Still running after the timeout, so it keeps waiting instead of taking jobs that its restart would interrupt.
     now[0] = 111.0
+    assert upg.tick(0, lambda _t, _d: None) is False
+    assert (upg.launched_target, upg.is_upgrading, upg.pending_error) == (TARGET, True, "")
+    # Gone without a result, once another timeout has passed.
+    running[0] = False
+    now[0] = 115.0
+    assert upg.tick(0, lambda _t, _d: None) is False
+    now[0] = 122.0
     assert upg.tick(0, lambda _t, _d: None) is True
-    assert "timed out after 10 seconds" in upg.pending_error
+    assert "stopped without writing a result" in upg.pending_error
     assert upg.launched_target is None
+
+
+def test_upgrade_state_finished_without_restart(tmp_path: Path) -> None:
+    from swactory.worker.main import _UpgradeState  # noqa: PLC0415
+
+    now = [100.0]
+    fake_proc = mock.MagicMock(spec=subprocess.Popen)
+    fake_proc.poll.return_value = 0
+    upg = _UpgradeState("a" * 40, tmp_path, timeout=10.0, clock=lambda: now[0], running=upgrade.is_running)
+    upg.apply(TARGET)
+    assert upg.tick(0, lambda _t, _d: fake_proc) is False
+    upgrade.write_result(tmp_path, upgrade.UpgradeResult(TARGET, 0, ""))
+    assert upg.tick(0, lambda _t, _d: fake_proc) is False
+    now[0] = 111.0
+    assert upg.tick(0, lambda _t, _d: fake_proc) is True
+    assert "finished without restarting the worker" in upg.pending_error
+
+
+def test_is_running() -> None:
+    fake_proc = mock.MagicMock(spec=subprocess.Popen)
+    fake_proc.poll.return_value = None
+    assert upgrade.is_running(fake_proc)
+    fake_proc.poll.return_value = 1
+    assert not upgrade.is_running(fake_proc)
+    for code, expected in ((0, True), (3, False)):
+        completed: subprocess.CompletedProcess[bytes] = subprocess.CompletedProcess(args=[], returncode=code)
+        with mock.patch.object(subprocess, "run", return_value=completed) as run:
+            assert upgrade.is_running(None) is expected
+        assert run.call_args.args[0] == ["systemctl", "--user", "is-active", "--quiet", upgrade.UNIT]
+    with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError):
+        assert not upgrade.is_running(None)

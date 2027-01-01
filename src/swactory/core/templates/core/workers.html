@@ -70,6 +70,15 @@
                                                         class="section-button"
                                                         aria-label="Upgrade {{ worker }}">Upgrade</button>
                                             </form>
+                                        {% elif user.is_staff and worker.is_upgrade_pending %}
+                                            <form method="post"
+                                                  action="{% url 'cancel_worker_upgrade' worker.pk %}"
+                                                  class="inline-form">
+                                                {% csrf_token %}
+                                                <button type="submit"
+                                                        class="section-button"
+                                                        aria-label="Cancel the upgrade of {{ worker }}">Cancel</button>
+                                            </form>
                                         {% endif %}
                                     </div>
                                     {% if worker.upgrade_error %}

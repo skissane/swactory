@@ -286,9 +286,8 @@ def render_plist(paths: Paths) -> bytes:
         "KeepAlive": {"SuccessfulExit": False},
         "ThrottleInterval": 10,
         # launchd sends only the worker SIGTERM, and the worker stops repoutils with SIGINT, giving its jobs about
-        # a minute to stop and report. AbandonProcessGroup lets a detached upgrade process finish restarting the agent.
+        # a minute to stop and report.
         "ExitTimeOut": 90,
-        "AbandonProcessGroup": True,
         "StandardOutPath": str(paths.log_file),
         "StandardErrorPath": str(paths.log_file),
     }

@@ -19,8 +19,10 @@ from swactory.worker.process import clean_env
 
 LOG_FILE = "upgrade.log"
 RESULT_FILE = "upgrade-result.json"
-# How long a still-running worker waits for a detached upgrade to either restart it or write a result.
+# How often a still-running worker checks that a detached upgrade that hasn't restarted it is still running.
 UPGRADE_TIMEOUT = 600.0
+# The transient systemd unit that runs the upgrade on Linux, so that the worker can see whether it's still running.
+UNIT = "swactory-worker-upgrade.service"
 
 
 class UpgradeLaunchError(Exception):
@@ -99,10 +101,10 @@ def _swactory_executable() -> str:
 def start_upgrade(target: str, directory: Path, *, system: str | None = None) -> subprocess.Popen[bytes] | None:
     """Launch ``swactory worker-upgrade`` detached from the worker service.
 
-    On Linux, runs it in a transient user systemd unit with ``systemd-run --user --collect`` so restarting
-    ``swactory-worker.service`` doesn't kill it. On macOS, spawns it in a new session (relying on
-    ``AbandonProcessGroup`` in the launchd plist) and returns the ``Popen`` handle so the worker can reap it
-    if it exits without restarting the worker.
+    On Linux, runs it in a transient user systemd unit, ``UNIT``, with ``systemd-run --user --collect`` so
+    restarting ``swactory-worker.service`` doesn't kill it. On macOS, spawns it in a new session, and so a process
+    group of its own, which launchd leaves running when it stops the agent. It returns the ``Popen`` handle there so
+    the worker can reap it if it exits without restarting the worker.
     """
     if not is_full_sha(target):
         raise UpgradeLaunchError(f"Invalid upgrade target: {target!r}")
@@ -123,7 +125,7 @@ def start_upgrade(target: str, directory: Path, *, system: str | None = None) ->
             )
         except OSError as e:
             raise UpgradeLaunchError(f"Couldn't start worker-upgrade: {e}"[:MAX_UPGRADE_ERROR_LENGTH]) from e
-    systemd_cmd = ["systemd-run", "--user", "--collect"]
+    systemd_cmd = ["systemd-run", "--user", "--collect", f"--unit={UNIT}"]
     if path_var := env.get("PATH"):
         systemd_cmd.append(f"--setenv=PATH={path_var}")
     systemd_cmd.extend(["--", *cmd])
@@ -149,6 +151,26 @@ def start_upgrade(target: str, directory: Path, *, system: str | None = None) ->
         )
         raise UpgradeLaunchError(message[:MAX_UPGRADE_ERROR_LENGTH])
     return None
+
+
+def is_running(process: subprocess.Popen[bytes] | None) -> bool:
+    """Whether the upgrade that ``start_upgrade`` launched is still running.
+
+    ``process`` is its handle on macOS, or None on Linux, where the transient unit is asked about instead.
+    """
+    if process is not None:
+        return process.poll() is None
+    try:
+        completed = subprocess.run(
+            ["systemctl", "--user", "is-active", "--quiet", UNIT],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=clean_env(),
+            check=False,
+        )
+    except OSError:
+        return False
+    return completed.returncode == 0
 
 
 def _parse_args(argv: Sequence[str]) -> argparse.Namespace:

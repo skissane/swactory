@@ -133,6 +133,7 @@ class VersionIn(Schema):
 
 class ClaimIn(VersionIn):
     lease: Lease
+    upgrades: bool = Field(default=False, description="Whether the worker upgrades itself when asked to.")
 
 
 class JobOut(Schema):
@@ -240,7 +241,7 @@ def claim(request: WorkerRequest, body: ClaimIn) -> dict[str, Job | dict[str, in
     """
     _record_report(request.auth, body)
     try:
-        claimed = jobs.claim(request.auth, body.lease)
+        claimed = jobs.claim(request.auth, body.lease, upgrades=body.upgrades)
     except jobs.LeaseError as e:
         raise HttpError(409, str(e)) from e
     request.auth.refresh_from_db(fields=["max_jobs", "isolate", "upgrade_target_sha"])

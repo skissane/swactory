@@ -299,7 +299,7 @@ def test_version_on_heartbeat_and_claim(server: Server) -> None:
             "initial_settings": {"max_jobs": 3, "isolate": True},
             "upgrade_error": "boom",
         },
-        {**report, "lease": "lease"},
+        {**report, "lease": "lease", "upgrades": True},
     ]
 
 

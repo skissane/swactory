@@ -385,14 +385,14 @@ def test_upgrade_target_and_claiming(worker: Worker, post: Post) -> None:
     assert hb.status_code == 200
     assert json.loads(hb.content)["upgrade_target"] == new_sha
 
-    # Claim holds back queued jobs while upgrade is pending and returns upgrade_target.
-    cl = post("claim", {"lease": LEASE, "sha": old_sha})
+    # Claim holds back queued jobs from a worker that upgrades itself while its upgrade is pending.
+    cl = post("claim", {"lease": LEASE, "sha": old_sha, "upgrades": True})
     assert cl.status_code == 200
     assert json.loads(cl.content)["job"] is None
     assert json.loads(cl.content)["upgrade_target"] == new_sha
 
     # Once the worker reports the target SHA, pending state clears and it can claim immediately.
-    cl = post("claim", {"lease": LEASE, "sha": new_sha})
+    cl = post("claim", {"lease": LEASE, "sha": new_sha, "upgrades": True})
     assert cl.status_code == 200
     body = json.loads(cl.content)
     assert body["job"]["id"] == job.pk
@@ -404,6 +404,18 @@ def test_upgrade_target_and_claiming(worker: Worker, post: Post) -> None:
         None,
         "",
     )
+
+
+@pytest.mark.usefixtures("portfolio")
+def test_a_worker_too_old_to_upgrade_itself_keeps_claiming(worker: Worker, post: Post) -> None:
+    worker.upgrade_target_sha = "b" * 40
+    worker.save(update_fields=["upgrade_target_sha"])
+    job = jobs.submit(
+        command="plan-issue", url="https://github.com/owner/repo/issues/1", harness="agy", requested_by=None
+    )
+    cl = post("claim", {"lease": LEASE, "sha": "a" * 40})
+    assert cl.status_code == 200
+    assert json.loads(cl.content)["job"]["id"] == job.pk
 
 
 def test_upgrade_error_reporting_and_preservation(worker: Worker, post: Post) -> None:

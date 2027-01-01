@@ -171,11 +171,13 @@ class _UpgradeState:
         *,
         timeout: float = upgrade.UPGRADE_TIMEOUT,
         clock: Callable[[], float] = time.monotonic,
+        running: Callable[[subprocess.Popen[bytes] | None], bool] = upgrade.is_running,
     ) -> None:
         self._own_sha = own_sha
         self._directory = directory
         self._timeout = timeout
         self._clock = clock
+        self._running = running
         self.pending_target: str | None = None
         self.launched_target: str | None = None
         self._launched_at: float | None = None
@@ -244,14 +246,22 @@ class _UpgradeState:
         assert self._directory is not None
         code = self._process.poll() if self._process is not None else None
         result = upgrade.read_result(self._directory)
+        finished = result is not None and result.target == self.launched_target
         error = ""
-        if result is not None and result.target == self.launched_target:
-            if result.exit_code != 0:
-                error = result.error or f"worker-install exited with status {result.exit_code}."
-        elif code is not None and code != 0:
+        if result is not None and finished and result.exit_code != 0:
+            error = result.error or f"worker-install exited with status {result.exit_code}."
+        elif not finished and code is not None and code != 0:
             error = f"worker-upgrade exited with status {code} without writing a result."
         elif self._launched_at is not None and self._clock() - self._launched_at >= self._timeout:
-            error = f"Upgrade to {self.launched_target[:7]} timed out after {int(self._timeout)} seconds."
+            if not finished and self._running(self._process):
+                # Giving up now would let the worker take jobs that the upgrade's restart would then interrupt.
+                logger.warning("Upgrade to %s is still running; waiting for it.", self.launched_target[:7])
+                self._launched_at = self._clock()
+                return False
+            if finished:
+                error = f"Upgrade to {self.launched_target[:7]} finished without restarting the worker."
+            else:
+                error = f"Upgrade to {self.launched_target[:7]} stopped without writing a result."
         if error:
             logger.error("Upgrade to %s failed: %s", self.launched_target[:7], error)
             self._clear_launched()
