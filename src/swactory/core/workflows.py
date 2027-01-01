@@ -371,10 +371,10 @@ def load(repository_name: str, snapshot: RepositorySnapshot | None) -> Repositor
 
 def invalidate(repository: str) -> None:
     """Make the next load fetch from GitHub again, while still showing what was cached until then."""
-    RepositoryWorkflows.objects.filter(repository=repository.strip().lower(), fetched_at__isnull=False).update(
-        fetched_at=F("fetched_at") - DashboardSettings.load().cache_ttl - timedelta(seconds=1),
-        error="",
-        attempted_at=None,
+    rows = RepositoryWorkflows.objects.filter(repository=repository.strip().lower())
+    rows.update(error="", attempted_at=None)
+    rows.filter(fetched_at__isnull=False).update(
+        fetched_at=F("fetched_at") - DashboardSettings.load().cache_ttl - timedelta(seconds=1)
     )
 
 
