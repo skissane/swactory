@@ -1,6 +1,9 @@
 {% if worker.sha %}
     {% include "core/_commit.html" with sha=worker.sha %}
-    {% if worker.is_out_of_date %}
+    {% if worker.is_upgrade_pending %}
+        <span class="status status-requested"
+              title="Upgrading to {{ worker.upgrade_target_sha }}">Upgrading</span>
+    {% elif worker.is_out_of_date %}
         <strong class="status status-lost" title="Controller runs {{ running_sha }}">Out of date</strong>
     {% endif %}
 {% else %}

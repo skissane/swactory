@@ -69,7 +69,7 @@ def test_heartbeat(post: Post, worker: Worker) -> None:
     response = post("heartbeat")
     assert (response.status_code, json.loads(response.content)) == (
         200,
-        {"name": "box", "enabled": True, "settings": {"max_jobs": 1, "isolate": True}},
+        {"name": "box", "enabled": True, "settings": {"max_jobs": 1, "isolate": True}, "upgrade_target": None},
     )
     worker.refresh_from_db()
     assert worker.last_seen_at is not None
@@ -99,7 +99,11 @@ def test_a_token_works_only_for_the_workers_api(worker: Worker, client: Client) 
 def test_claim(post: Post) -> None:
     body = {"lease": LEASE}
     default_settings = {"max_jobs": 1, "isolate": True}
-    assert json.loads(post("claim", body).content) == {"job": None, "settings": default_settings}
+    assert json.loads(post("claim", body).content) == {
+        "job": None,
+        "settings": default_settings,
+        "upgrade_target": None,
+    }
     job = submit(command="implement-issue", model="opus", effort="high", plan=True)
     expected = {
         "id": job.pk,
@@ -114,7 +118,11 @@ def test_claim(post: Post) -> None:
         "repoutils_ref": "",
     }
     for _ in range(2):
-        assert json.loads(post("claim", body).content) == {"job": expected, "settings": default_settings}
+        assert json.loads(post("claim", body).content) == {
+            "job": expected,
+            "settings": default_settings,
+            "upgrade_target": None,
+        }
 
 
 def test_claim_latest_main(post: Post) -> None:
@@ -165,7 +173,11 @@ def test_a_disabled_worker_can_finish_its_job(post: Post, job: Job) -> None:
     Worker.objects.update(enabled=False)
     submit()
     body = {"lease": LEASE.upper()}
-    assert json.loads(post("claim", body).content) == {"job": None, "settings": {"max_jobs": 1, "isolate": True}}
+    assert json.loads(post("claim", body).content) == {
+        "job": None,
+        "settings": {"max_jobs": 1, "isolate": True},
+        "upgrade_target": None,
+    }
     ending = {"exit_code": 0, "result": ""}
     response = post(f"jobs/{job.pk}/update", {"lease": LEASE, "ending": ending})
     assert json.loads(response.content)["status"] == "succeeded"
@@ -353,3 +365,80 @@ def test_admin_clears_settings_error_on_change(worker: Worker, admin_client: Cli
     worker.refresh_from_db()
     assert (worker.max_jobs, worker.isolate, worker.settings_error) == (2, False, "")
     assert worker.settings_updated_at is not None
+
+
+@pytest.mark.usefixtures("portfolio")
+def test_upgrade_target_and_claiming(worker: Worker, post: Post) -> None:
+    old_sha = "a" * 40
+    new_sha = "b" * 40
+    worker.sha = old_sha
+    worker.upgrade_target_sha = new_sha
+    worker.upgrade_requested_at = timezone.now()
+    worker.save(update_fields=["sha", "upgrade_target_sha", "upgrade_requested_at"])
+
+    job = jobs.submit(
+        command="plan-issue", url="https://github.com/owner/repo/issues/1", harness="agy", requested_by=None
+    )
+
+    # Heartbeat includes upgrade_target.
+    hb = post("heartbeat", {"sha": old_sha})
+    assert hb.status_code == 200
+    assert json.loads(hb.content)["upgrade_target"] == new_sha
+
+    # Claim holds back queued jobs while upgrade is pending and returns upgrade_target.
+    cl = post("claim", {"lease": LEASE, "sha": old_sha})
+    assert cl.status_code == 200
+    assert json.loads(cl.content)["job"] is None
+    assert json.loads(cl.content)["upgrade_target"] == new_sha
+
+    # Once the worker reports the target SHA, pending state clears and it can claim immediately.
+    cl = post("claim", {"lease": LEASE, "sha": new_sha})
+    assert cl.status_code == 200
+    body = json.loads(cl.content)
+    assert body["job"]["id"] == job.pk
+    assert body["upgrade_target"] is None
+    worker = Worker.objects.get(pk=worker.pk)
+    assert (worker.sha, worker.upgrade_target_sha, worker.upgrade_requested_at, worker.upgrade_error) == (
+        new_sha,
+        "",
+        None,
+        "",
+    )
+
+
+def test_upgrade_error_reporting_and_preservation(worker: Worker, post: Post) -> None:
+    old_sha = "a" * 40
+    new_sha = "b" * 40
+    worker.sha = old_sha
+    worker.upgrade_target_sha = new_sha
+    worker.upgrade_requested_at = timezone.now()
+    worker.save(update_fields=["sha", "upgrade_target_sha", "upgrade_requested_at"])
+
+    # Reporting upgrade_error stores it and clears the pending target so the worker won't loop.
+    hb = post("heartbeat", {"sha": old_sha, "upgrade_error": "uv sync failed"})
+    assert hb.status_code == 200
+    assert json.loads(hb.content)["upgrade_target"] is None
+    worker = Worker.objects.get(pk=worker.pk)
+    assert (worker.upgrade_target_sha, worker.upgrade_requested_at, worker.upgrade_error) == (
+        "",
+        None,
+        "uv sync failed",
+    )
+
+    # Subsequent heartbeats with empty upgrade_error keep the error visible on the Workers page.
+    assert post("heartbeat", {"sha": old_sha}).status_code == 200
+    worker.refresh_from_db()
+    assert worker.upgrade_error == "uv sync failed"
+
+    # A manual upgrade to the controller's running commit clears the stale error.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("swactory.core.version.running_sha", lambda: new_sha)
+        assert post("heartbeat", {"sha": new_sha}).status_code == 200
+    worker.refresh_from_db()
+    assert worker.upgrade_error == ""
+
+
+def test_oversized_upgrade_error_rejected(post: Post) -> None:
+    too_long = {"upgrade_error": "x" * (protocol.MAX_UPGRADE_ERROR_LENGTH + 1)}
+    assert post("heartbeat", too_long).status_code == 422
+    assert post("claim", {"lease": LEASE, **too_long}).status_code == 422

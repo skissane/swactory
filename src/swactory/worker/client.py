@@ -7,7 +7,7 @@ import urllib.request
 from collections.abc import Sequence
 from typing import Any, NamedTuple, override
 
-from swactory.protocol import WorkerSettings, WorkerVersion
+from swactory.protocol import WorkerSettings, WorkerVersion, is_full_sha
 
 TIMEOUT = 30.0
 # Cloudflare's Browser Integrity Check refuses urllib's own User-Agent, Python-urllib, with "error code: 1010".
@@ -54,6 +54,7 @@ class HeartbeatReply(NamedTuple):
     name: str
     enabled: bool
     settings: WorkerSettings | None
+    upgrade_target: str | None = None
 
 
 class ClaimReply(NamedTuple):
@@ -61,6 +62,7 @@ class ClaimReply(NamedTuple):
 
     job: dict[str, Any] | None
     settings: WorkerSettings | None
+    upgrade_target: str | None = None
 
 
 def _parse_settings(answer: dict[str, Any]) -> WorkerSettings | None:
@@ -74,6 +76,15 @@ def _parse_settings(answer: dict[str, Any]) -> WorkerSettings | None:
     if isinstance(max_jobs, bool) or not isinstance(max_jobs, int) or not isinstance(isolate, bool):
         raise CallError("The controller's settings are malformed.")
     return WorkerSettings(max_jobs=max_jobs, isolate=isolate)
+
+
+def _parse_upgrade_target(answer: dict[str, Any]) -> str | None:
+    raw = answer.get("upgrade_target")
+    if raw is None or raw == "":
+        return None
+    if not isinstance(raw, str) or not is_full_sha(raw):
+        raise CallError("The controller's upgrade target isn't a full commit SHA.")
+    return raw
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
@@ -111,31 +122,50 @@ class Controller:
             self._headers["CF-Access-Client-Secret"] = service_token.client_secret
         self._opener = urllib.request.build_opener(_NoRedirects)
 
-    def _report_body(self, settings_error: str, initial_settings: WorkerSettings | None) -> dict[str, Any]:
+    def _report_body(
+        self,
+        settings_error: str,
+        initial_settings: WorkerSettings | None,
+        upgrade_error: str = "",
+    ) -> dict[str, Any]:
         body: dict[str, Any] = {**self._version}
         if settings_error:
             body["settings_error"] = settings_error
         if initial_settings is not None:
             body["initial_settings"] = {"max_jobs": initial_settings.max_jobs, "isolate": initial_settings.isolate}
+        if upgrade_error:
+            body["upgrade_error"] = upgrade_error
         return body
 
-    def heartbeat(self, *, settings_error: str = "", initial_settings: WorkerSettings | None = None) -> HeartbeatReply:
+    def heartbeat(
+        self,
+        *,
+        settings_error: str = "",
+        initial_settings: WorkerSettings | None = None,
+        upgrade_error: str = "",
+    ) -> HeartbeatReply:
         """Report to the controller and return what it knows about this worker."""
-        answer = self._post("heartbeat", self._report_body(settings_error, initial_settings))
+        answer = self._post("heartbeat", self._report_body(settings_error, initial_settings, upgrade_error))
         return HeartbeatReply(
             name=str(answer["name"]),
             enabled=bool(answer.get("enabled", True)),
             settings=_parse_settings(answer),
+            upgrade_target=_parse_upgrade_target(answer),
         )
 
     def claim(
-        self, lease: str, *, settings_error: str = "", initial_settings: WorkerSettings | None = None
+        self,
+        lease: str,
+        *,
+        settings_error: str = "",
+        initial_settings: WorkerSettings | None = None,
+        upgrade_error: str = "",
     ) -> ClaimReply:
         """Claim a job, if there is one, along with the worker's current settings."""
-        body = {**self._report_body(settings_error, initial_settings), "lease": lease}
+        body = {**self._report_body(settings_error, initial_settings, upgrade_error), "lease": lease}
         answer = self._post("claim", body)
         job: dict[str, Any] | None = answer["job"]
-        return ClaimReply(job=job, settings=_parse_settings(answer))
+        return ClaimReply(job=job, settings=_parse_settings(answer), upgrade_target=_parse_upgrade_target(answer))
 
     def update(
         self,

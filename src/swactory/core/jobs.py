@@ -123,7 +123,7 @@ def claim(worker: Worker, lease: str) -> Job | None:
             if earlier.status not in _ACTIVE:
                 raise LeaseError(f"This lease was for job {earlier.pk}, which is {earlier.status}.")
             return earlier
-        if not Worker.objects.filter(pk=worker.pk, enabled=True).exists():
+        if not Worker.objects.filter(pk=worker.pk, enabled=True, upgrade_target_sha="").exists():
             return None
         allowed = PortfolioRepository.objects.values("name")
         queued = Job.objects.filter(status=_Status.QUEUED, repository__in=allowed)

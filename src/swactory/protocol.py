@@ -33,6 +33,7 @@ MIN_WORKER_JOBS = 1
 MAX_WORKER_JOBS = 64
 DEFAULT_WORKER_ISOLATE = True
 MAX_SETTINGS_ERROR_LENGTH = 500
+MAX_UPGRADE_ERROR_LENGTH = 1000
 
 _TARGET = re.compile(
     r"https://(?:www\.)?github\.com/([a-z0-9][a-z0-9-]*/[a-z0-9._-]+)/(issues|pull)/([1-9][0-9]*)/?",

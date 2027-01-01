@@ -17,9 +17,9 @@ from pytest_django.live_server_helper import LiveServer
 from swactory.core import jobs, worker_tokens
 from swactory.core.models import Job, LogLine, Worker
 from swactory.protocol import WorkerSettings
-from swactory.worker import process
+from swactory.worker import process, upgrade
 from swactory.worker.client import CallError, Controller, Ending, Line
-from swactory.worker.main import check_settings, work
+from swactory.worker.main import _UpgradeState, check_settings, work
 from swactory.worker.repoutils import EnvironmentCache, PreparedRepoutils, PrepareError
 from swactory.worker.runner import Runner, Settings, Stop, Timing
 from swactory.worker.store import Store, StoredJob
@@ -83,12 +83,18 @@ def start(controller: Controller, store: Store, tmp_path: Path) -> Iterator[Star
         *,
         repoutils_cache: EnvironmentCache | None = None,
         check: Callable[[WorkerSettings], str | None] = check_settings,
+        upgrade_state: _UpgradeState | None = None,
+        launch_upgrade: Callable[[str, Path], subprocess.Popen[bytes] | None] = upgrade.start_upgrade,
     ) -> Stop:
         Worker.objects.filter(name="mac").update(max_jobs=slots, isolate=isolate)
         cache = repoutils_cache or EnvironmentCache(tmp_path / "cache", repoutils)
         settings = Settings(repoutils, isolate, cache, timing)
         stop = Stop()
-        thread = threading.Thread(target=work, args=(controller, store, settings, stop), kwargs={"check": check})
+        thread = threading.Thread(
+            target=work,
+            args=(controller, store, settings, stop),
+            kwargs={"check": check, "upgrade_state": upgrade_state, "launch_upgrade": launch_upgrade},
+        )
         thread.start()
         running.append((stop, thread))
         return stop
@@ -636,3 +642,88 @@ def test_cached_settings_survive_restart(tmp_path: Path) -> None:
         assert reopened.get_settings() == WorkerSettings(2, True)
     finally:
         reopened.close()
+
+
+def test_upgrade_drains_running_job_and_launches_once(start: Start, tmp_path: Path) -> None:
+    old_sha = "a" * 40
+    target_sha = "b" * 40
+    state_dir = tmp_path / "state"
+    launched: list[tuple[str, Path]] = []
+
+    def fake_launch(target: str, directory: Path) -> None:
+        launched.append((target, directory))
+
+    first = submit("wait")
+    upg = _UpgradeState(old_sha, state_dir)
+    start(slots=2, upgrade_state=upg, launch_upgrade=fake_launch)
+    wait_for(lambda: status(first) == "running")
+
+    # Request upgrade while first is running; submit a second job that must stay queued.
+    Worker.objects.filter(name="mac").update(upgrade_target_sha=target_sha)
+    second = submit()
+    wait_for(lambda: upg.pending_target == target_sha)
+    time.sleep(0.15)
+    assert launched == []
+    assert status(second) == "queued"
+
+    # Once first finishes, the worker launches the upgrade exactly once.
+    jobs.cancel(first.pk)
+    wait_for(lambda: status(first) == "cancelled")
+    wait_for(lambda: launched == [(target_sha, state_dir)])
+    time.sleep(0.15)
+    assert launched == [(target_sha, state_dir)]
+    assert status(second) == "queued"
+
+
+def test_upgrade_launch_failure_reports_error_and_resumes_claiming(start: Start, tmp_path: Path) -> None:
+    old_sha = "a" * 40
+    target_sha = "b" * 40
+    state_dir = tmp_path / "state"
+
+    def failing_launch(target: str, directory: Path) -> None:
+        raise upgrade.UpgradeLaunchError("systemd-run: command not found")
+
+    Worker.objects.filter(name="mac").update(sha=old_sha, upgrade_target_sha=target_sha)
+    job = submit()
+    start(upgrade_state=_UpgradeState(old_sha, state_dir), launch_upgrade=failing_launch)
+
+    wait_for(lambda: Worker.objects.get(name="mac").upgrade_error == "systemd-run: command not found")
+    assert Worker.objects.get(name="mac").upgrade_target_sha == ""
+    wait_for(lambda: status(job) == "succeeded")
+
+
+def test_upgrade_result_failure_reports_error_and_resumes_claiming(start: Start, tmp_path: Path) -> None:
+    old_sha = "a" * 40
+    target_sha = "b" * 40
+    state_dir = tmp_path / "state"
+
+    def fake_launch(target: str, directory: Path) -> None:
+        upgrade.write_result(directory, upgrade.UpgradeResult(target, 1, "uv sync failed"))
+
+    Worker.objects.filter(name="mac").update(sha=old_sha, upgrade_target_sha=target_sha)
+    job = submit()
+    start(upgrade_state=_UpgradeState(old_sha, state_dir), launch_upgrade=fake_launch)
+
+    wait_for(lambda: Worker.objects.get(name="mac").upgrade_error == "uv sync failed")
+    assert Worker.objects.get(name="mac").upgrade_target_sha == ""
+    wait_for(lambda: status(job) == "succeeded")
+    assert not upgrade.result_path(state_dir).exists()
+
+
+def test_startup_failed_upgrade_result_is_reported(start: Start, tmp_path: Path) -> None:
+    old_sha = "a" * 40
+    target_sha = "b" * 40
+    state_dir = tmp_path / "state"
+    upgrade.write_result(state_dir, upgrade.UpgradeResult(target_sha, 1, "previous upgrade failed"))
+
+    start(upgrade_state=_UpgradeState(old_sha, state_dir))
+    wait_for(lambda: Worker.objects.get(name="mac").upgrade_error == "previous upgrade failed")
+    assert not upgrade.result_path(state_dir).exists()
+
+
+def test_checkout_worker_reports_error_when_asked_to_upgrade(start: Start, tmp_path: Path) -> None:
+    target_sha = "b" * 40
+    Worker.objects.filter(name="mac").update(upgrade_target_sha=target_sha)
+    start(upgrade_state=_UpgradeState(None, tmp_path / "state"))
+    wait_for(lambda: "not running from an installed release" in Worker.objects.get(name="mac").upgrade_error)
+    assert Worker.objects.get(name="mac").upgrade_target_sha == ""

@@ -67,6 +67,7 @@ MODELS: Mapping[str, Exposed | Excluded] = {
         excluded_fields={
             "token_hash": "Derived from the worker's token, a credential.",
             "cf_access_client_id": "Names the service token the worker calls with; shown in the admin only.",
+            "upgrade_error": _DIAGNOSTICS,
         },
         extra_fields=frozenset({"is_connected"}),
     ),

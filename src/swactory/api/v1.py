@@ -71,6 +71,8 @@ class WorkerOut(Schema):
     isolate: bool = Field(description="Whether agents run in microVMs instead of on the host.")
     settings_error: str = Field(description="Why the worker refused its settings, if it did.")
     settings_updated_at: datetime | None
+    upgrade_target_sha: str
+    upgrade_requested_at: datetime | None
     is_connected: bool = Field(description="Whether it called lately, as a worker does every few seconds.")
 
 

@@ -344,7 +344,14 @@ If nothing has changed, it leaves the controller running.
 You can also start an upgrade by touching `/var/opt/swactory/upgrade/request`.
 Its result is in `status.json` in that directory, and its output in `upgrade.log`.
 
-Upgrade each worker next, once it has no jobs, as this restarts it:
+Staff can upgrade out-of-date workers to the controller's running commit from the **Workers** page, using **Upgrade** on one worker or **Upgrade all** for all of them.
+When an upgrade is requested, the worker stops claiming new jobs, waits for any running jobs to finish, and runs `swactory worker-install --target <commit>` detached from its service so the restart doesn't interrupt it.
+On Linux it runs in a transient `systemd-run --user --collect` unit, and on macOS in a separate session with `AbandonProcessGroup` in its launchd agent.
+The Workers page shows the worker as upgrading until it reports the new commit.
+If the upgrade fails, the previous release stays current, the worker reports the error from `upgrade.log` in its `--directory` on the Workers page, and it returns to claiming jobs.
+Workers installed before this feature need one manual `worker-install` first so they pick it up, including the updated launchd agent on macOS.
+
+You can also upgrade a worker from the command line, once it has no jobs, as this restarts it:
 
 ```sh
 ~/.local/share/swactory-worker/current/.venv/bin/swactory worker-install

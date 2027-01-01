@@ -22,6 +22,7 @@ from swactory.protocol import (
     MAX_REPOUTILS_REF_LENGTH,
     MAX_REPOUTILS_RESOLVED_LENGTH,
     MAX_SETTINGS_ERROR_LENGTH,
+    MAX_UPGRADE_ERROR_LENGTH,
     MAX_WORKER_JOBS,
     MIN_WORKER_JOBS,
     REPOUTILS_REPOSITORY,
@@ -57,6 +58,9 @@ class Worker(models.Model):
     settings_error = models.CharField(max_length=MAX_SETTINGS_ERROR_LENGTH, blank=True, default="", editable=False)
     # When settings were explicitly saved or adopted from an upgraded worker, so upgrade adoption happens at most once.
     settings_updated_at = models.DateTimeField(null=True, blank=True, editable=False)
+    upgrade_target_sha = models.CharField(max_length=SHA_LENGTH, blank=True, default="", editable=False)
+    upgrade_requested_at = models.DateTimeField(null=True, blank=True, editable=False)
+    upgrade_error = models.CharField(max_length=MAX_UPGRADE_ERROR_LENGTH, blank=True, default="", editable=False)
     # The SHA-256 of its API token (see `worker_tokens`), or null if it has none.
     token_hash = models.CharField(max_length=64, unique=True, null=True, editable=False)
     cf_access_client_id = models.CharField(
@@ -91,6 +95,17 @@ class Worker(models.Model):
         """Compare all available digits, as an image tag may abbreviate the controller commit."""
         running = version.running_sha()
         return bool(self.sha and running) and not self.sha.startswith(running.lower())
+
+    @property
+    def is_upgrade_pending(self) -> bool:
+        """Whether staff have asked this worker to upgrade and it hasn't finished yet."""
+        return bool(self.upgrade_target_sha)
+
+    @property
+    def can_upgrade(self) -> bool:
+        """Whether staff can ask this worker to upgrade to the controller's running commit."""
+        target = version.running_sha().lower()
+        return is_full_sha(target) and self.is_out_of_date and self.upgrade_target_sha != target
 
     @property
     def is_connected(self) -> bool:

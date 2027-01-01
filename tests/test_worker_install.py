@@ -283,6 +283,7 @@ def test_the_release_sets_up_launchd(tmp_path: Path) -> None:
     ]
     assert agent["KeepAlive"] == {"SuccessfulExit": False}
     assert agent["ExitTimeOut"] == 90
+    assert agent["AbandonProcessGroup"] is True
     assert agent["EnvironmentVariables"]["PATH"].startswith(f"{tmp_path}/.local/bin:/opt/homebrew/bin:")
     assert agent["StandardErrorPath"] == str(paths.log_file)
     assert paths.log_file.parent.is_dir()
@@ -542,6 +543,9 @@ def test_the_command_line() -> None:
     with mock.patch.object(install, "service_main", return_value=6) as service:
         assert cli.main(["worker-service", "worker.env"]) == 6
     service.assert_called_once_with(["worker.env"], worker_main.main)
+    with mock.patch("swactory.worker.upgrade.run_upgrade", return_value=7) as run_upgrade:
+        assert cli.main(["worker-upgrade", "--target", COMMIT, "--directory", "/tmp/d"]) == 7
+    run_upgrade.assert_called_once_with(["--target", COMMIT, "--directory", "/tmp/d"])
 
 
 class Response(io.BytesIO):
