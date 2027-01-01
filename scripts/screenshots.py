@@ -341,6 +341,7 @@ def add_jobs() -> tuple[int, int]:
         version_reported_at=now,
         max_jobs=1,
         isolate=False,
+        linger_off=True,
     )
     Worker.objects.create(
         name="old-laptop",

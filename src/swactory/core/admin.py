@@ -118,6 +118,7 @@ class WorkerAdmin(admin.ModelAdmin[Worker]):
         "upgrade_requested_at",
         "upgrade_error",
         "self_upgrades",
+        "linger_off",
     )
     actions = ("issue_token", "revoke_tokens")
 

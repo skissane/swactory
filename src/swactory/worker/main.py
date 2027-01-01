@@ -514,7 +514,11 @@ def main(argv: list[str]) -> int:
         migrated = install.Paths().migrated_settings_file
     if bundled := cache.bundled_version():
         version["repoutils_version"] = bundled
-    controller = Controller(args.controller, token or None, service_token, version=version)
+    # Only an installed worker runs as a systemd user service, which linger keeps running while its user is logged out.
+    linger_off = install.linger_off if own_sha and sys.platform == "linux" else None
+    if linger_off is not None and linger_off():
+        logger.warning("Linger is off, so systemd stops the worker whenever you log out: %s", install.ENABLE_LINGER)
+    controller = Controller(args.controller, token or None, service_token, version=version, linger_off=linger_off)
     try:
         store = Store(args.directory)
     except (InUseError, OSError) as e:

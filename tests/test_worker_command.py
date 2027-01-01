@@ -303,6 +303,15 @@ def test_version_on_heartbeat_and_claim(server: Server) -> None:
     ]
 
 
+def test_linger_off_on_each_report(server: Server) -> None:
+    server.answer = Answer(200, b'{"name":"box","job":null,"settings":{"max_jobs":1,"isolate":true}}')
+    off = [True, False]
+    controller = Controller(server.url, "token", linger_off=lambda: off.pop(0))
+    controller.heartbeat()
+    controller.claim("lease")
+    assert server.bodies == [{"linger_off": True}, {"lease": "lease"}]
+
+
 @pytest.mark.parametrize(
     "body",
     [

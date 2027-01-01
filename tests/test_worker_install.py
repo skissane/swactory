@@ -62,8 +62,10 @@ class FakeSystem(install.System):
         client_id: str = "0123abcd.access",
         client_secret: str = "c0ffee",
         release_rc: int = 0,
+        lingers: bool = True,
     ) -> None:
         self.system = system
+        self.lingers = lingers
         self._machine = machine
         self.root = root
         self.uv = uv
@@ -98,6 +100,10 @@ class FakeSystem(install.System):
     @override
     def is_root(self) -> bool:
         return self.root
+
+    @override
+    def linger_off(self) -> bool:
+        return not self.lingers
 
     @override
     def which(self, command: str) -> str | None:
@@ -268,6 +274,38 @@ def test_the_release_sets_up_systemd(tmp_path: Path) -> None:
     assert run_main(system, tmp_path, release=COMMIT) == 0
     assert (system.questions, system.commands) == (0, commands)
     assert paths.env_file.read_text() == "kept"
+    assert not any("linger" in line for line in system.said)
+
+
+def test_the_release_warns_when_linger_is_off(tmp_path: Path) -> None:
+    make_release(install.Paths(tmp_path), COMMIT)
+    system = FakeSystem(lingers=False)
+    assert run_main(system, tmp_path, f"--target={COMMIT}", release=COMMIT) == 0
+    assert any("linger is off" in line and install.ENABLE_LINGER in line for line in system.said)
+
+
+@pytest.mark.parametrize(
+    ("systemd", "lingering", "expected"),
+    [(True, False, True), (True, True, False), (False, False, False)],
+)
+def test_linger_off(tmp_path: Path, systemd: bool, lingering: bool, expected: bool) -> None:
+    runtime = tmp_path / "run/systemd/system"
+    linger = tmp_path / "var/lib/systemd/linger"
+    linger.mkdir(parents=True)
+    if systemd:
+        runtime.mkdir(parents=True)
+    if lingering:
+        (linger / "taba").touch()
+    assert install.linger_off("taba", linger_dir=linger, runtime_dir=runtime) is expected
+
+
+def test_linger_off_for_this_user(tmp_path: Path) -> None:
+    runtime = tmp_path / "system"
+    runtime.mkdir()
+    assert install.linger_off(linger_dir=tmp_path / "linger", runtime_dir=runtime)
+    # An unknown user can't be told apart from one whose linger is on.
+    with mock.patch("pwd.getpwuid", side_effect=KeyError):
+        assert not install.linger_off(linger_dir=tmp_path / "linger", runtime_dir=runtime)
 
 
 def test_the_release_sets_up_launchd(tmp_path: Path) -> None:

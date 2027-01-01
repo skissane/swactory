@@ -116,6 +116,9 @@ class VersionIn(Schema):
     initial_settings: WorkerSettingsSchema | None = None
     upgrade_error: str = Field(default="", max_length=protocol.MAX_UPGRADE_ERROR_LENGTH)
     upgrades: bool = Field(default=False, description="Whether the worker upgrades itself when asked to.")
+    linger_off: bool = Field(
+        default=False, description="Whether systemd stops the worker when its user logs out, as linger is off."
+    )
 
     @field_validator("sha")
     @classmethod
@@ -204,6 +207,9 @@ def _record_report(worker: Worker, body: VersionIn) -> None:
     if worker.self_upgrades != body.upgrades:
         worker.self_upgrades = body.upgrades
         changed.append("self_upgrades")
+    if worker.linger_off != body.linger_off:
+        worker.linger_off = body.linger_off
+        changed.append("linger_off")
     if worker.settings_error != body.settings_error:
         worker.settings_error = body.settings_error
         changed.append("settings_error")

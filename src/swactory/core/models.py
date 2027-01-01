@@ -63,6 +63,8 @@ class Worker(models.Model):
     upgrade_error = models.CharField(max_length=MAX_UPGRADE_ERROR_LENGTH, blank=True, default="", editable=False)
     # Whether it last said that it upgrades itself when asked to, which a worker from before that never says.
     self_upgrades = models.BooleanField(default=False, editable=False)
+    # Whether it last said that systemd stops it when its user logs out, as linger is off.
+    linger_off = models.BooleanField(default=False, editable=False)
     # The SHA-256 of its API token (see `worker_tokens`), or null if it has none.
     token_hash = models.CharField(max_length=64, unique=True, null=True, editable=False)
     cf_access_client_id = models.CharField(
