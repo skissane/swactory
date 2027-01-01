@@ -49,6 +49,14 @@ def test_start_upgrade_linux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert process.CF_ACCESS_CLIENT_SECRET_VARIABLE not in env
 
 
+def test_start_upgrade_linux_without_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("PATH", raising=False)
+    completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+    with mock.patch.object(subprocess, "run", return_value=completed) as run:
+        assert upgrade.start_upgrade(TARGET, tmp_path, system="linux") is None
+    assert run.call_args.args[0][4] == "--"
+
+
 def test_start_upgrade_linux_errors(tmp_path: Path) -> None:
     with (
         mock.patch.object(subprocess, "run", side_effect=FileNotFoundError),
@@ -231,3 +239,45 @@ def test_is_running() -> None:
         assert run.call_args.args[0] == ["systemctl", "--user", "is-active", "--quiet", upgrade.UNIT]
     with mock.patch.object(subprocess, "run", side_effect=FileNotFoundError):
         assert not upgrade.is_running(None)
+
+
+def test_upgrade_state_apply_edge_cases(tmp_path: Path) -> None:
+    from swactory.worker.main import _UpgradeState  # noqa: PLC0415
+
+    # A checkout worker, with no directory, clears its error once the controller has it.
+    upg = _UpgradeState(None, None)
+    assert upg.apply(TARGET) is True
+    assert upg.pending_error
+    assert upg.apply(None) is False
+    assert upg.pending_error == ""
+
+    # Once launched, a cancelled request leaves the upgrade to finish.
+    upg = _UpgradeState("a" * 40, tmp_path, running=lambda _p: True)
+    upg.apply(TARGET)
+    upg.tick(0, lambda _t, _d: None)
+    assert upg.apply(None) is False
+    assert upg.launched_target == TARGET
+
+
+def test_a_newer_target_waits_for_the_older_error(tmp_path: Path) -> None:
+    from swactory.worker.main import _UpgradeState  # noqa: PLC0415
+
+    newer = "f" * 40
+    launched: list[str] = []
+
+    def launch(target: str, _directory: Path) -> None:
+        launched.append(target)
+
+    upg = _UpgradeState("a" * 40, tmp_path, running=lambda _p: True)
+    upg.apply(TARGET)
+    upg.tick(0, launch)
+    # The controller retargets while the first upgrade runs, and then the first fails.
+    upg.apply(newer)
+    upgrade.write_result(tmp_path, upgrade.UpgradeResult(TARGET, 1, "uv sync failed"))
+    assert upg.tick(0, launch) is True
+    # The newer one doesn't start until the error has gone to the controller, which then clears the target.
+    assert upg.tick(0, launch) is False
+    assert launched == [TARGET]
+    assert upg.apply(None) is False
+    assert upg.tick(0, launch) is False
+    assert launched == [TARGET]

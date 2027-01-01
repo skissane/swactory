@@ -437,6 +437,11 @@ def test_upgrade_error_reporting_and_preservation(worker: Worker, post: Post) ->
         "uv sync failed",
     )
 
+    # The same error again changes nothing.
+    assert post("heartbeat", {"sha": old_sha, "upgrade_error": "uv sync failed"}).status_code == 200
+    worker.refresh_from_db()
+    assert worker.upgrade_error == "uv sync failed"
+
     # Subsequent heartbeats with empty upgrade_error keep the error visible on the Workers page.
     assert post("heartbeat", {"sha": old_sha}).status_code == 200
     worker.refresh_from_db()

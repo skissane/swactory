@@ -224,7 +224,8 @@ class _UpgradeState:
         """Advance upgrade state. Return True if a failure should be reported to the controller immediately."""
         if self.launched_target is not None:
             return self._poll_launched()
-        if self.pending_target is not None and active_jobs == 0:
+        # An earlier upgrade's error goes to the controller first, as it clears whatever target is pending then.
+        if self.pending_target is not None and active_jobs == 0 and not self.pending_error:
             assert self._directory is not None
             target = self.pending_target
             logger.info("Starting upgrade to %s.", target[:7])
