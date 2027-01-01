@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from django.contrib.auth.models import User
-from django.test import Client
+from django.test import Client, override_settings
 from django.utils import timezone
 
 from swactory.core import jobs, views
@@ -437,3 +437,19 @@ def test_job_shortcut(client: Client, command: str) -> None:
 def test_invalid_job_shortcut(client: Client, command: str, url: str) -> None:
     defaults = client.get("/jobs/new/").context["form"].initial
     assert client.get("/jobs/new/", {"command": command, "url": url}).context["form"].initial == defaults
+
+
+def test_worker_versions(admin_client: Client) -> None:
+    worker = Worker.objects.create(name="box", sha="a" * 40, repoutils_version="1.2.3")
+    with override_settings(SWACTORY_IMAGE="image:sha-" + "a" * 39 + "b", SWACTORY_COMMIT_URL_BASE="/commits/"):
+        for path in ("/workers/", "/admin/core/worker/", f"/admin/core/worker/{worker.pk}/change/"):
+            html = page(admin_client, path)
+            assert f'href="/commits/{worker.sha}" title="{worker.sha}"><code>aaaaaaa</code>' in html
+            assert "Out of date" in html and "1.2.3" in html
+        worker.sha = ""
+        assert not worker.is_out_of_date
+    worker.refresh_from_db()
+    with override_settings(SWACTORY_IMAGE="image:sha-aaaaaaa"):
+        assert "Out of date" not in page(admin_client, "/workers/")
+    with override_settings(SWACTORY_IMAGE="", SWACTORY_COMMIT_ID=""):
+        assert not worker.is_out_of_date

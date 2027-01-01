@@ -270,3 +270,36 @@ def test_the_admin_sets_a_client_id(worker: Worker, admin_client: Client) -> Non
     worker.refresh_from_db()
     assert worker.cf_access_client_id == "def.access"
     assert "Has a service token" in admin_client.get("/admin/core/worker/").content.decode()
+
+
+def test_version_snapshots(worker: Worker, post: Post) -> None:
+    sha = "a" * 40
+    assert post("heartbeat", {"sha": sha, "repoutils_version": "1.2.3"}).status_code == 200
+    worker.refresh_from_db()
+    assert (worker.sha, worker.repoutils_version) == (sha, "1.2.3")
+    assert worker.version_reported_at
+    worker.enabled = False
+    worker.save()
+    assert post("claim", {"lease": LEASE, "repoutils_version": "1.3"}).status_code == 200
+    worker.refresh_from_db()
+    assert (worker.sha, worker.repoutils_version) == ("", "1.3")
+    assert worker.version_reported_at
+    assert post("heartbeat").status_code == 200
+    worker = Worker.objects.get(pk=worker.pk)
+    assert (worker.sha, worker.repoutils_version, worker.version_reported_at) == ("", "", None)
+
+
+@pytest.mark.parametrize(
+    "report", [{"sha": "a" * 7}, {"sha": "z" * 40}, {"repoutils_version": "<bad>"}, {"repoutils_version": "1" * 101}]
+)
+def test_invalid_report(post: Post, report: dict[str, str]) -> None:
+    assert post("heartbeat", report).status_code == 422
+    assert post("claim", {"lease": LEASE, **report}).status_code == 422
+
+
+def test_empty_heartbeat(worker: Worker, client: Client) -> None:
+    token = worker_tokens.issue(worker)
+    response = client.post(
+        "/api/worker/heartbeat", b"", content_type="application/json", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert response.status_code == 200

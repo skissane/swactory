@@ -64,6 +64,9 @@ class WorkerOut(Schema):
     enabled: bool = Field(description="Whether it may take new jobs.")
     created_at: datetime
     last_seen_at: datetime | None
+    sha: str
+    repoutils_version: str
+    version_reported_at: datetime | None
     is_connected: bool = Field(description="Whether it called lately, as a worker does every few seconds.")
 
 

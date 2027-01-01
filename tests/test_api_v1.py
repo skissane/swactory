@@ -88,7 +88,14 @@ def check(reader: Client, resource: str, pk: int, **filters: str | int) -> dict[
 
 @pytest.mark.usefixtures("portfolio")
 def test_records(reader: Client, user: User) -> None:
-    worker = Worker.objects.create(name="taba246", cf_access_client_id="secret.access", last_seen_at=timezone.now())
+    worker = Worker.objects.create(
+        name="taba246",
+        cf_access_client_id="secret.access",
+        last_seen_at=timezone.now(),
+        sha="a" * 40,
+        repoutils_version="0.7.0",
+        version_reported_at=TIME,
+    )
     Worker.objects.create(name="spare", enabled=False)
     job = jobs.submit(
         command=Job.Command.IMPLEMENT_ISSUE,
@@ -109,6 +116,8 @@ def test_records(reader: Client, user: User) -> None:
     UpgradeRecord.objects.create(started_at=TIME, outcome=UpgradeRecord.Outcome.OK, requested_by="simon")
 
     item = check(reader, "workers", worker.pk, enabled="true")
+    assert (item["sha"], item["repoutils_version"]) == ("a" * 40, "0.7.0")
+    assert item["version_reported_at"]
     assert (item["name"], item["is_connected"]) == ("taba246", True)
     portfolio = Portfolio.objects.get()
     check(reader, "portfolios", portfolio.pk, name="Mine")

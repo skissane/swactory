@@ -412,6 +412,7 @@ def _script(tmp_path: Path, body: str) -> str:
     [
         ("echo 'something else'; echo 'repoutils, version 0.7.4'", "0.7.4"),
         ("echo 'no version here'", ""),
+        (r"printf '\377'", ""),
         ("exit 2", ""),
         ("echo 'repoutils " + "9" * 300 + "'", ""),
     ],

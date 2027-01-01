@@ -324,8 +324,16 @@ def add_jobs() -> tuple[int, int]:
         repoutils_version="",
         fetched_at=fetched,
     )
-    mac = Worker.objects.create(name="mac-mini", last_seen_at=now)
-    linux = Worker.objects.create(name="linux-box", last_seen_at=now)
+    mac = Worker.objects.create(
+        name="mac-mini",
+        last_seen_at=now,
+        sha=os.environ["SWACTORY_COMMIT_ID"],
+        repoutils_version="0.7.0",
+        version_reported_at=now,
+    )
+    linux = Worker.objects.create(
+        name="linux-box", last_seen_at=now, sha="b" * 40, repoutils_version="0.6.0", version_reported_at=now
+    )
     Worker.objects.create(name="old-laptop", last_seen_at=now - timedelta(days=9), enabled=False)
 
     def submit(command: str, target: str, harness: str = "claude", **options: str | bool) -> Job:

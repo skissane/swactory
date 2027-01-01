@@ -4,15 +4,17 @@ import re
 from contextlib import suppress
 from typing import Any, override
 
+from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import ValidationError
 from django.db.models import QuerySet
 from django.forms.models import BaseInlineFormSet
 from django.http import HttpRequest, HttpResponse
+from django.template.loader import render_to_string
 from django.template.response import TemplateResponse
 from django.utils.cache import add_never_cache_headers
 
-from swactory.core import github, worker_tokens
+from swactory.core import github, version, worker_tokens
 from swactory.core.forms import PortfolioRepositoryForm, clean_repository
 from swactory.core.models import (
     DashboardSettings,
@@ -90,9 +92,20 @@ class PortfolioAdmin(admin.ModelAdmin[Portfolio]):
 
 @admin.register(Worker)
 class WorkerAdmin(admin.ModelAdmin[Worker]):
-    list_display = ("name", "enabled", "has_token", "has_service_token", "last_seen_at")
-    readonly_fields = ("created_at", "last_seen_at", "has_token")
+    list_display = ("name", "enabled", "has_token", "has_service_token", "commit", "bundled_repoutils", "last_seen_at")
+    readonly_fields = ("created_at", "last_seen_at", "has_token", "commit", "bundled_repoutils", "version_reported_at")
     actions = ("issue_token", "revoke_tokens")
+
+    @admin.display(ordering="sha")
+    def commit(self, worker: Worker) -> str:
+        return render_to_string(
+            "core/_worker_commit.html",
+            {"worker": worker, "commit_base": settings.SWACTORY_COMMIT_URL_BASE, "running_sha": version.running_sha()},
+        )
+
+    @admin.display(ordering="repoutils_version")
+    def bundled_repoutils(self, worker: Worker) -> str:
+        return worker.repoutils_version or "unknown"
 
     @admin.display(boolean=True, description="Has a token")
     def has_token(self, worker: Worker) -> bool:

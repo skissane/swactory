@@ -147,7 +147,8 @@ class EnvironmentCache:
                 self._locks[key] = lock
             return lock
 
-    def _bundled_version(self) -> str:
+    def bundled_version(self) -> str:
+        """The cached version shipped with this worker, or an empty string if unavailable."""
         with self._guard:
             if self._cached_bundled_version is not None:
                 return self._cached_bundled_version
@@ -162,7 +163,7 @@ class EnvironmentCache:
     def _detect_bundled_version(self) -> str:
         bundled_bin = str(Path(sys.executable).parent / "repoutils")
         if self._bundled == [bundled_bin]:
-            with contextlib.suppress(importlib.metadata.PackageNotFoundError):
+            with contextlib.suppress(importlib.metadata.PackageNotFoundError, OSError, UnicodeError):
                 return importlib.metadata.version("repoutils")
         try:
             result = subprocess.run(
@@ -173,7 +174,7 @@ class EnvironmentCache:
                 timeout=10,
                 env=process.clean_env(),
             )
-        except OSError, subprocess.SubprocessError:
+        except OSError, subprocess.SubprocessError, UnicodeError:
             return ""
         if result.returncode != 0:
             return ""
@@ -190,7 +191,7 @@ class EnvironmentCache:
         if error := validate_repoutils(source, ref):
             raise process.JobError(error)
         if source == "bundled":
-            return PreparedRepoutils(list(self._bundled), self._bundled_version())
+            return PreparedRepoutils(list(self._bundled), self.bundled_version())
         key, spec, resolved = self._resolve(source, ref)
         if should_stop():
             raise PrepareError("Stopped while preparing repoutils.")

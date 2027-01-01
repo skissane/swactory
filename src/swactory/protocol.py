@@ -5,7 +5,7 @@ It uses nothing from Django, as workers import it too.
 
 import re
 from datetime import timedelta
-from typing import NamedTuple
+from typing import NamedTuple, TypedDict
 
 # How long a worker has to report on a job before the job counts as lost.
 LEASE_DURATION = timedelta(minutes=2)
@@ -37,7 +37,15 @@ _PEP440_VERSION = re.compile(
     re.ASCII,
 )
 _GIT_REF = re.compile(r"[A-Za-z0-9._/-]+", re.ASCII)
-_FULL_SHA = re.compile(r"[0-9a-f]{40}", re.ASCII)
+SHA_LENGTH = 40
+_FULL_SHA = re.compile(rf"[0-9a-f]{{{SHA_LENGTH}}}", re.ASCII)
+
+
+class WorkerVersion(TypedDict, total=False):
+    """The versions known to the worker when it starts."""
+
+    sha: str
+    repoutils_version: str
 
 
 class Target(NamedTuple):
