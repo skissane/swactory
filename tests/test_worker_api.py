@@ -67,7 +67,10 @@ def job(post: Post) -> Job:
 def test_heartbeat(post: Post, worker: Worker) -> None:
     before = timezone.now()
     response = post("heartbeat")
-    assert (response.status_code, json.loads(response.content)) == (200, {"name": "box", "enabled": True})
+    assert (response.status_code, json.loads(response.content)) == (
+        200,
+        {"name": "box", "enabled": True, "settings": {"max_jobs": 1, "isolate": True}},
+    )
     worker.refresh_from_db()
     assert worker.last_seen_at is not None
     assert worker.last_seen_at >= before
@@ -95,7 +98,8 @@ def test_a_token_works_only_for_the_workers_api(worker: Worker, client: Client) 
 
 def test_claim(post: Post) -> None:
     body = {"lease": LEASE}
-    assert json.loads(post("claim", body).content) == {"job": None}
+    default_settings = {"max_jobs": 1, "isolate": True}
+    assert json.loads(post("claim", body).content) == {"job": None, "settings": default_settings}
     job = submit(command="implement-issue", model="opus", effort="high", plan=True)
     expected = {
         "id": job.pk,
@@ -110,7 +114,7 @@ def test_claim(post: Post) -> None:
         "repoutils_ref": "",
     }
     for _ in range(2):
-        assert json.loads(post("claim", body).content) == {"job": expected}
+        assert json.loads(post("claim", body).content) == {"job": expected, "settings": default_settings}
 
 
 def test_claim_latest_main(post: Post) -> None:
@@ -161,7 +165,7 @@ def test_a_disabled_worker_can_finish_its_job(post: Post, job: Job) -> None:
     Worker.objects.update(enabled=False)
     submit()
     body = {"lease": LEASE.upper()}
-    assert json.loads(post("claim", body).content) == {"job": None}
+    assert json.loads(post("claim", body).content) == {"job": None, "settings": {"max_jobs": 1, "isolate": True}}
     ending = {"exit_code": 0, "result": ""}
     response = post(f"jobs/{job.pk}/update", {"lease": LEASE, "ending": ending})
     assert json.loads(response.content)["status"] == "succeeded"
@@ -262,7 +266,7 @@ def test_the_worker_token_command_sets_a_client_id(capsys: pytest.CaptureFixture
 def test_the_admin_sets_a_client_id(worker: Worker, admin_client: Client) -> None:
     Worker.objects.create(name="other", cf_access_client_id="abc.access")
     path = f"/admin/core/worker/{worker.pk}/change/"
-    form = {"name": "box", "enabled": "on"}
+    form = {"name": "box", "enabled": "on", "max_jobs": "1", "isolate": "on"}
     response = admin_client.post(path, {**form, "cf_access_client_id": "abc.access"})
     assert "Another worker has this client ID." in response.content.decode()
     response = admin_client.post(path, {**form, "cf_access_client_id": " def.access "})
@@ -308,3 +312,44 @@ def test_empty_heartbeat(worker: Worker, client: Client) -> None:
         "/api/worker/heartbeat", b"", content_type="application/json", headers={"Authorization": f"Bearer {token}"}
     )
     assert response.status_code == 200
+
+
+def test_settings_error_and_initial_settings(worker: Worker, post: Post) -> None:
+    response = post(
+        "heartbeat",
+        {"initial_settings": {"max_jobs": 3, "isolate": False}, "settings_error": "Needs Apple silicon."},
+    )
+    assert (response.status_code, json.loads(response.content)["settings"]) == (200, {"max_jobs": 3, "isolate": False})
+    worker.refresh_from_db()
+    assert (worker.max_jobs, worker.isolate, worker.settings_error) == (3, False, "Needs Apple silicon.")
+    assert worker.settings_updated_at is not None
+
+    # A second initial_settings is ignored once settings_updated_at is set, and empty settings_error clears the error.
+    response = post("claim", {"lease": LEASE, "initial_settings": {"max_jobs": 5, "isolate": True}})
+    assert (response.status_code, json.loads(response.content)["settings"]) == (200, {"max_jobs": 3, "isolate": False})
+    worker.refresh_from_db()
+    assert (worker.max_jobs, worker.isolate, worker.settings_error) == (3, False, "")
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        {"settings_error": "x" * (protocol.MAX_SETTINGS_ERROR_LENGTH + 1)},
+        {"initial_settings": {"max_jobs": 0, "isolate": True}},
+        {"initial_settings": {"max_jobs": protocol.MAX_WORKER_JOBS + 1, "isolate": True}},
+    ],
+)
+def test_invalid_settings_report(post: Post, report: dict[str, Any]) -> None:
+    assert post("heartbeat", report).status_code == 422
+    assert post("claim", {"lease": LEASE, **report}).status_code == 422
+
+
+def test_admin_clears_settings_error_on_change(worker: Worker, admin_client: Client) -> None:
+    worker.settings_error = "Isolated mode needs Apple silicon."
+    worker.save(update_fields=["settings_error"])
+    path = f"/admin/core/worker/{worker.pk}/change/"
+    response = admin_client.post(path, {"name": "box", "enabled": "on", "max_jobs": "2"})
+    assert response.status_code == 302
+    worker.refresh_from_db()
+    assert (worker.max_jobs, worker.isolate, worker.settings_error) == (2, False, "")
+    assert worker.settings_updated_at is not None

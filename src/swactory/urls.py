@@ -48,6 +48,7 @@ urlpatterns: list[URLPattern | URLResolver] = [
     path("github/sign-in/cancel/", views.github_sign_in_cancel, name="github_sign_in_cancel"),
     path("github/sign-out/", views.github_sign_out, name="github_sign_out"),
     path("workers/", views.workers, name="workers"),
+    path("workers/<int:worker_id>/settings/", views.edit_worker, name="edit_worker"),
     path("upgrade/", upgrade_views.page, name="upgrade"),
     path("upgrade/status/", upgrade_views.status, name="upgrade_status"),
     path("upgrade/start/", upgrade_views.start, name="upgrade_start"),

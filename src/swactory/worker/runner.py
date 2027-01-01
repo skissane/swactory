@@ -67,7 +67,7 @@ class Backoff:
 
 
 class Settings(NamedTuple):
-    """What the worker's owner decides, whatever the controller asks for."""
+    """How a runner runs a job's command."""
 
     repoutils: Sequence[str]
     isolate: bool

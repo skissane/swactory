@@ -14,6 +14,7 @@ the release's own ``worker-install``, which does the rest. Run with no
 import argparse
 import dataclasses
 import getpass
+import json
 import os
 import platform
 import plistlib
@@ -30,7 +31,14 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from swactory.protocol import is_full_sha
+from swactory.protocol import (
+    DEFAULT_WORKER_ISOLATE,
+    DEFAULT_WORKER_JOBS,
+    MAX_WORKER_JOBS,
+    MIN_WORKER_JOBS,
+    WorkerSettings,
+    is_full_sha,
+)
 
 REPOSITORY = "skissane/swactory"
 BRANCH = "main"
@@ -50,6 +58,8 @@ RELEASES_KEPT = 2
 UNLOAD_WAIT = 120
 # Written last into a release, so that one without it is half made.
 MARKER = ".swactory-release"
+# One-shot settings migrated from worker.env on upgrade, consumed on the worker's first contact with the controller.
+MIGRATED_SETTINGS_FILE = "migrated-settings.json"
 # Where the worker's own command and the agents' are, for its service.
 SERVICE_PATH = {
     "linux": "%h/.local/bin:/usr/local/bin:/usr/bin:/bin",
@@ -97,6 +107,11 @@ class Paths:
     def python_dir(self) -> Path:
         """The Pythons that uv installs for the releases, which nothing else uses or removes."""
         return self.data_dir / "python"
+
+    @property
+    def migrated_settings_file(self) -> Path:
+        """Beside worker.env, so the worker finds it whatever its --directory or XDG_STATE_HOME."""
+        return self.env_file.with_name(MIGRATED_SETTINGS_FILE)
 
 
 class InstallError(Exception):
@@ -207,8 +222,9 @@ def render_env_file(controller: str, token: str, service_token: tuple[str, str] 
     return f"""# The swactory worker's settings, written by swactory worker-install, which keeps them on later runs.
 SWACTORY_CONTROLLER={controller}
 {token_line}
-# --isolate runs agents in microVMs. --on-host runs them on this machine, with your credentials.
-SWACTORY_WORKER_OPTIONS=--isolate
+# Isolation and max jobs are configured on the controller's Workers page.
+# Put machine-specific options such as --directory or --repoutils-cache-dir here.
+#SWACTORY_WORKER_OPTIONS=
 # Behind Cloudflare Access, the client ID and secret of a service token that it lets through to /api/worker/.
 {access}"""
 
@@ -284,6 +300,21 @@ def write_private_file(path: Path, text: str) -> None:
     fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as file:
         file.write(text)
+
+
+def replace_private_file(path: Path, text: str) -> None:
+    """Write or replace a file atomically, readable only by its owner."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.unlink(missing_ok=True)
+    fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            file.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def link(path: Path, target: Path) -> None:
@@ -424,13 +455,76 @@ def prune_releases(system: System, paths: Paths, current: str) -> None:
 # --- Installing and uninstalling ----------------------------------------------------------------------------------
 
 
-def check_options(system: System, paths: Paths) -> None:
-    """Refuse settings that can't work on this machine."""
-    options = shlex.split(parse_env_file(paths.env_file.read_text(encoding="utf-8")).get("SWACTORY_WORKER_OPTIONS", ""))
-    if "--isolate" in options and system.platform() == "darwin" and system.machine() != "arm64":
-        raise InstallError(
-            f"--isolate needs Apple silicon on macOS; set SWACTORY_WORKER_OPTIONS=--on-host in {paths.env_file}"
-        )
+def _extract_moved_options(options: Sequence[str]) -> tuple[list[str], WorkerSettings | None]:
+    """Strip --isolate, --on-host and --jobs, returning the remaining options and the settings they gave, if any."""
+    remaining: list[str] = []
+    isolate = DEFAULT_WORKER_ISOLATE
+    max_jobs = DEFAULT_WORKER_JOBS
+    found_moved = False
+    index = 0
+    while index < len(options):
+        token = options[index]
+        if token == "--isolate":
+            isolate = True
+            found_moved = True
+        elif token == "--on-host":
+            isolate = False
+            found_moved = True
+        elif token == "--jobs":
+            found_moved = True
+            if index + 1 < len(options):
+                index += 1
+                raw_jobs = options[index]
+                if raw_jobs.isdecimal():
+                    max_jobs = max(MIN_WORKER_JOBS, min(MAX_WORKER_JOBS, int(raw_jobs)))
+        elif token.startswith("--jobs="):
+            found_moved = True
+            raw_jobs = token.partition("=")[2]
+            if raw_jobs.isdecimal():
+                max_jobs = max(MIN_WORKER_JOBS, min(MAX_WORKER_JOBS, int(raw_jobs)))
+        else:
+            remaining.append(token)
+        index += 1
+    migrated = WorkerSettings(max_jobs=max_jobs, isolate=isolate) if found_moved else None
+    return remaining, migrated
+
+
+def _rewrite_env_options(text: str, remaining: Sequence[str]) -> str:
+    """Update SWACTORY_WORKER_OPTIONS in worker.env text while keeping all other lines intact."""
+    # In double quotes, which parse_env_file and systemd take off, so a lone quoted option keeps its own quotes.
+    replacement = f'SWACTORY_WORKER_OPTIONS="{shlex.join(remaining)}"\n' if remaining else "#SWACTORY_WORKER_OPTIONS=\n"
+    out: list[str] = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.strip()
+        if stripped and not stripped.startswith(("#", ";")) and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key == "SWACTORY_WORKER_OPTIONS":
+                out.append(replacement)
+                continue
+        out.append(line)
+    return "".join(out)
+
+
+def migrate_env_file(system: System, paths: Paths) -> None:
+    """Drop --isolate, --on-host and --jobs from an existing worker.env and stage their values for the controller."""
+    text = paths.env_file.read_text(encoding="utf-8")
+    raw_options = parse_env_file(text).get("SWACTORY_WORKER_OPTIONS", "")
+    if not raw_options:
+        return
+    try:
+        tokens = shlex.split(raw_options)
+    except ValueError as e:
+        raise InstallError(f"{paths.env_file}: invalid SWACTORY_WORKER_OPTIONS: {e}") from None
+    remaining, migrated = _extract_moved_options(tokens)
+    if migrated is None:
+        return
+    replace_private_file(paths.env_file, _rewrite_env_options(text, remaining))
+    payload = json.dumps({"max_jobs": migrated.max_jobs, "isolate": migrated.isolate}) + "\n"
+    replace_private_file(paths.migrated_settings_file, payload)
+    system.say(
+        f"Removed --isolate/--on-host/--jobs from {paths.env_file};"
+        " the worker will report those settings to the controller on startup."
+    )
 
 
 def start_systemd(system: System, paths: Paths) -> None:
@@ -477,7 +571,8 @@ def set_up(system: System, paths: Paths, commit: str) -> None:
             service_token = (client_id, client_secret)
         write_private_file(paths.env_file, render_env_file(controller, token, service_token))
         system.say(f"Wrote {paths.env_file}")
-    check_options(system, paths)
+    else:
+        migrate_env_file(system, paths)
     link(paths.current, paths.releases_dir / commit)
     if system.platform() == "darwin":
         start_launchd(system, paths)

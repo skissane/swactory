@@ -10,9 +10,11 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.forms import BoundField
+from django.utils import timezone
 
 from swactory.core import github, jobs
-from swactory.core.models import DashboardSettings, Job, Portfolio, PortfolioRepository
+from swactory.core.models import DashboardSettings, Job, Portfolio, PortfolioRepository, Worker
+from swactory.protocol import MAX_WORKER_JOBS, MIN_WORKER_JOBS
 
 _OPTIONS = ("plan", "review")
 _REPOUTILS = ("repoutils_source", "repoutils_ref")
@@ -169,6 +171,28 @@ class DashboardSettingsForm(forms.ModelForm[DashboardSettings]):
                 },
             )
         return self.instance
+
+
+class WorkerSettingsForm(forms.ModelForm[Worker]):
+    """Configures a worker's concurrency and agent isolation."""
+
+    class Meta:
+        model = Worker
+        fields = ["max_jobs", "isolate"]
+        widgets = {
+            "max_jobs": forms.NumberInput(attrs={"min": MIN_WORKER_JOBS, "max": MAX_WORKER_JOBS}),
+        }
+
+    @override
+    def save(self, commit: bool = True) -> Worker:
+        instance = super().save(commit=False)
+        instance.settings_updated_at = timezone.now()
+        if any(field in self.changed_data for field in ("max_jobs", "isolate")):
+            instance.settings_error = ""
+        if commit:
+            # Only these, so as not to undo what the worker's heartbeats save meanwhile, such as its versions.
+            instance.save(update_fields=["max_jobs", "isolate", "settings_updated_at", "settings_error"])
+        return instance
 
 
 def _validate_number(value: str) -> None:

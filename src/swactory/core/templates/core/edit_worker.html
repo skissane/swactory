@@ -1,0 +1,32 @@
+{% extends "core/base.html" %}
+{% block title %}{{ worker }} settings - swactory{% endblock title %}
+{% block content %}
+    <div class="title">
+        <div>
+            <p class="breadcrumb">
+                <a href="{% url 'workers' %}">Workers</a>
+            </p>
+            <h1>{{ worker }} settings</h1>
+        </div>
+    </div>
+    {% if worker.settings_error %}
+        <p class="panel dashboard-notice" role="alert">
+            <span class="badge badge-warn">Settings refused</span>
+            {{ worker.settings_error }}
+        </p>
+    {% endif %}
+    <form class="form" method="post">
+        {% csrf_token %}
+        {{ form.non_field_errors }}
+        <div>{{ form.max_jobs.as_field_group }}</div>
+        <div class="check">
+            {{ form.isolate.errors }}
+            <label for="{{ form.isolate.id_for_label }}">{{ form.isolate }}{{ form.isolate.label }}</label>
+            <div class="helptext" id="{{ form.isolate.id_for_label }}_helptext">{{ form.isolate.help_text }}</div>
+        </div>
+        <p class="helptext">
+            Lowering max jobs never stops a running job; the worker claims no more until it's below the new number. Changing isolation applies to jobs claimed afterwards.
+        </p>
+        <button type="submit" class="primary">Save settings</button>
+    </form>
+{% endblock content %}

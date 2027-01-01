@@ -16,6 +16,7 @@
                         <tr>
                             <th>Worker</th>
                             <th>Connection</th>
+                            <th>Settings</th>
                             <th>Commit</th>
                             <th>Bundled repoutils</th>
                             <th>Last seen</th>
@@ -34,6 +35,21 @@
                                         <span class="status status-succeeded">Connected</span>
                                     {% else %}
                                         <span class="status status-lost">Not connected</span>
+                                    {% endif %}
+                                </td>
+                                <td>
+                                    <div>
+                                        {% if worker.isolate %}Isolated{% else %}On host{% endif %}, {{ worker.max_jobs }} job{{ worker.max_jobs|pluralize }}
+                                        {% if user.is_staff %}
+                                            <a href="{% url 'edit_worker' worker.pk %}"
+                                               aria-label="Edit {{ worker }}">Edit</a>
+                                        {% endif %}
+                                    </div>
+                                    {% if worker.settings_error %}
+                                        <div class="repo-error" role="alert">
+                                            <span class="badge badge-warn">Settings refused</span>
+                                            {{ worker.settings_error }}
+                                        </div>
                                     {% endif %}
                                 </td>
                                 <td>{% include "core/_worker_commit.html" %}</td>

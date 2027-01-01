@@ -8,6 +8,7 @@ from django.test import Client, override_settings
 from django.utils import timezone
 
 from swactory.core import jobs, views
+from swactory.core.forms import WorkerSettingsForm
 from swactory.core.models import Job, Portfolio, Worker
 
 # So that they can submit jobs for owner/repo.
@@ -314,8 +315,8 @@ def test_a_lost_job(client: Client, worker: Worker) -> None:
 
 def test_the_list_of_workers(client: Client) -> None:
     assert "There are no workers yet" in page(client, "/workers/")
-    busy = Worker.objects.create(name="mac", last_seen_at=timezone.now())
-    Worker.objects.create(name="new")
+    busy = Worker.objects.create(name="mac", last_seen_at=timezone.now(), max_jobs=2, isolate=True)
+    Worker.objects.create(name="new", isolate=False, settings_error="<script>bad</script>")
     Worker.objects.create(name="old", last_seen_at=timezone.now() - timedelta(hours=1), enabled=False)
     job = start(busy)
     html = page(client, "/workers/")
@@ -323,7 +324,57 @@ def test_the_list_of_workers(client: Client) -> None:
     assert html.count("Connected") == 1
     assert "Never" in html
     assert "takes no new jobs" in html
+    assert "Isolated, 2 jobs" in html
+    assert "On host, 1 job" in html
+    assert "Settings refused" in html
+    assert "&lt;script&gt;bad&lt;/script&gt;" in html
+    assert "<script>bad</script>" not in html
+    assert f'href="/workers/{busy.pk}/settings/"' not in html
     assert f'<a href="/jobs/{job.pk}/">Job {job.pk}</a>' in html
+
+
+def test_editing_worker_settings(client: Client, user: User) -> None:
+    worker = Worker.objects.create(name="mac", settings_error="Isolated mode needs Apple silicon.")
+    path = f"/workers/{worker.pk}/settings/"
+    assert client.get(path).status_code == 403
+    assert client.post(path, {"max_jobs": "2"}).status_code == 403
+
+    user.is_staff = True
+    user.save()
+    assert f'href="{path}"' in page(client, "/workers/")
+    assert client.get("/workers/999/settings/").status_code == 404
+    html = page(client, path)
+    assert "mac settings" in html
+    assert "Isolated mode needs Apple silicon." in html
+
+    bad = client.post(path, {"max_jobs": "0"})
+    assert bad.status_code == 200
+    assert "greater than or equal to 1" in bad.content.decode()
+
+    response = client.post(path, {"max_jobs": "3"})
+    assert (response.status_code, response["Location"]) == (302, "/workers/")
+    worker.refresh_from_db()
+    assert (worker.max_jobs, worker.isolate, worker.settings_error) == (3, False, "")
+    assert worker.settings_updated_at is not None
+
+    # Saving the same settings again keeps a refusal the worker reported meanwhile.
+    Worker.objects.filter(pk=worker.pk).update(settings_error="Still refused.")
+    assert client.post(path, {"max_jobs": "3"}).status_code == 302
+    worker.refresh_from_db()
+    assert worker.settings_error == "Still refused."
+
+
+def test_worker_settings_form_saves_only_its_fields() -> None:
+    worker = Worker.objects.create(name="mac")
+    form = WorkerSettingsForm({"max_jobs": "2", "isolate": "on"}, instance=Worker.objects.get(pk=worker.pk))
+    assert form.is_valid()
+    form.save(commit=False)
+    assert Worker.objects.get(pk=worker.pk).max_jobs == 1
+    # A heartbeat that lands before the save keeps its version.
+    Worker.objects.filter(pk=worker.pk).update(sha="a" * 40)
+    form.save()
+    worker.refresh_from_db()
+    assert (worker.max_jobs, worker.sha) == (2, "a" * 40)
 
 
 @pytest.mark.parametrize("path", ["", "log/", "updates/running/0/"])

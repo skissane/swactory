@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import NamedTuple
 
-from swactory.protocol import MAX_LINES
+from swactory.protocol import MAX_LINES, WorkerSettings
 from swactory.worker.client import Ending, Line
 
 # The most characters of log lines in one update, to stay within the limits that proxies set.
@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS line (
     time TEXT NOT NULL,
     text TEXT NOT NULL,
     PRIMARY KEY (job_id, sequence)
+);
+-- The last settings accepted from the controller, used if the worker restarts while the controller is down.
+CREATE TABLE IF NOT EXISTS settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    max_jobs INTEGER NOT NULL,
+    isolate INTEGER NOT NULL
 );
 """
 
@@ -200,3 +206,20 @@ class Store:
             StoredJob(job_id, lease, Process(pid, started) if pid is not None else None, exit_code is not None)
             for job_id, lease, pid, started, exit_code in rows
         ]
+
+    def get_settings(self) -> WorkerSettings | None:
+        """The last settings accepted from the controller, or None if none have been stored."""
+        with self._transaction() as db:
+            row = db.execute("SELECT max_jobs, isolate FROM settings WHERE id = 1").fetchone()
+        if row is None:
+            return None
+        return WorkerSettings(int(row[0]), bool(row[1]))
+
+    def set_settings(self, settings: WorkerSettings) -> None:
+        """Remember the latest settings accepted from the controller."""
+        with self._transaction() as db:
+            db.execute(
+                "INSERT INTO settings (id, max_jobs, isolate) VALUES (1, ?, ?)"
+                " ON CONFLICT (id) DO UPDATE SET max_jobs = excluded.max_jobs, isolate = excluded.isolate",
+                (settings.max_jobs, int(settings.isolate)),
+            )

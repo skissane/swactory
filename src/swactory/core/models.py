@@ -16,9 +16,14 @@ from django.utils import timezone
 
 from swactory.core import version
 from swactory.protocol import (
+    DEFAULT_WORKER_ISOLATE,
+    DEFAULT_WORKER_JOBS,
     LEASE_DURATION,
     MAX_REPOUTILS_REF_LENGTH,
     MAX_REPOUTILS_RESOLVED_LENGTH,
+    MAX_SETTINGS_ERROR_LENGTH,
+    MAX_WORKER_JOBS,
+    MIN_WORKER_JOBS,
     REPOUTILS_REPOSITORY,
     REPOUTILS_SOURCES,
     SHA_LENGTH,
@@ -38,6 +43,20 @@ class Worker(models.Model):
     repoutils_version = models.CharField(max_length=MAX_REPOUTILS_REF_LENGTH, blank=True, default="", editable=False)
     # When it began to report its current sha and repoutils_version, or null if it reports neither.
     version_reported_at = models.DateTimeField(null=True, blank=True, editable=False)
+    max_jobs = models.PositiveIntegerField(
+        "Max jobs",
+        default=DEFAULT_WORKER_JOBS,
+        validators=[MinValueValidator(MIN_WORKER_JOBS), MaxValueValidator(MAX_WORKER_JOBS)],
+        help_text="How many jobs this worker may run at once.",
+    )
+    isolate = models.BooleanField(
+        "Isolate agents",
+        default=DEFAULT_WORKER_ISOLATE,
+        help_text="Run agents in microVMs instead of on the host.",
+    )
+    settings_error = models.CharField(max_length=MAX_SETTINGS_ERROR_LENGTH, blank=True, default="", editable=False)
+    # When settings were explicitly saved or adopted from an upgraded worker, so upgrade adoption happens at most once.
+    settings_updated_at = models.DateTimeField(null=True, blank=True, editable=False)
     # The SHA-256 of its API token (see `worker_tokens`), or null if it has none.
     token_hash = models.CharField(max_length=64, unique=True, null=True, editable=False)
     cf_access_client_id = models.CharField(

@@ -95,6 +95,10 @@ def test_records(reader: Client, user: User) -> None:
         sha="a" * 40,
         repoutils_version="0.7.0",
         version_reported_at=TIME,
+        max_jobs=3,
+        isolate=False,
+        settings_error="none",
+        settings_updated_at=TIME,
     )
     Worker.objects.create(name="spare", enabled=False)
     job = jobs.submit(
@@ -118,6 +122,8 @@ def test_records(reader: Client, user: User) -> None:
     item = check(reader, "workers", worker.pk, enabled="true")
     assert (item["sha"], item["repoutils_version"]) == ("a" * 40, "0.7.0")
     assert item["version_reported_at"]
+    assert (item["max_jobs"], item["isolate"], item["settings_error"]) == (3, False, "none")
+    assert item["settings_updated_at"]
     assert (item["name"], item["is_connected"]) == ("taba246", True)
     portfolio = Portfolio.objects.get()
     check(reader, "portfolios", portfolio.pk, name="Mine")

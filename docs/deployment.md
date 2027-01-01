@@ -223,12 +223,12 @@ gh auth login
 Unless staff choose another version for a job, the worker runs its bundled repoutils, which swactory's `uv.lock` pins.
 So a repoutils that you install yourself, such as with `uv tool`, doesn't change what the worker runs.
 
-Choose where its agents run:
+Choose where its agents run on the controller's Workers page (or in the admin):
 
-- `--isolate` runs them in microVMs, which can't read your files or your GitHub token.
+- **Isolated** (the default) runs them in microVMs, which can't read your files or your GitHub token.
   On Linux it needs access to `/dev/kvm`, which many distributions give to the `kvm` group.
-  On macOS it needs Apple silicon, and the installer refuses it on an Intel Mac.
-- `--on-host` runs them on the machine itself, with your credentials.
+  On macOS it needs Apple silicon; an Intel Mac refuses isolated mode and reports why on the Workers page.
+- **On host** runs them on the machine itself, with your credentials.
   Use it only for code and issues that you trust.
 
 On the controller, make a token for the worker, which it prints once:
@@ -264,7 +264,7 @@ The Workers page shows the worker as connected within a few seconds.
 Before you give it jobs, sign in to each agent that you'll use.
 A worker has no terminal, so an agent that isn't signed in fails its jobs.
 
-- **With `--isolate`**, run a harmless job once from a terminal with the worker's own repoutils, and follow the instructions it prints.
+- **In isolated mode**, run a harmless job once from a terminal with the worker's own repoutils, and follow the instructions it prints.
   Codex and Claude Code each have a login of their own for this, apart from the machine's.
   For Antigravity, run `repoutils agy-sandbox` the same way instead.
 
@@ -272,18 +272,21 @@ A worker has no terminal, so an agent that isn't signed in fails its jobs.
   ~/.local/share/swactory-worker/current/.venv/bin/repoutils plan-issue https://github.com/owner/repo/issues/7 --harness claude --isolate --dry-run
   ```
 
-- **With `--on-host`**, sign in as usual, such as with `claude auth login`.
+- **In on-host mode**, sign in as usual, such as with `claude auth login`.
   Claude Code's sandbox also needs `bubblewrap` and `socat` on Linux.
 
-Its settings are in `~/.config/swactory/worker.env`, where `SWACTORY_WORKER_OPTIONS` starts as `--isolate`.
-Change that to `--on-host`, or add `--jobs 2` to run two jobs at once, and then restart it:
+Staff can change a worker's isolation and max jobs on the Workers page without restarting the worker.
+Lowering max jobs lets running jobs finish, and changing isolation applies to jobs claimed afterwards.
+The worker caches its last accepted settings in its own database so it keeps working if it restarts while the controller is down.
+In isolated mode, jobs that use Claude Code or Codex still take turns.
+
+Machine-specific settings such as the controller URL, tokens, `--directory`, `--repoutils` and `--repoutils-cache-dir` stay in `~/.config/swactory/worker.env`.
+After changing `worker.env`, restart the worker:
 
 ```sh
 systemctl --user restart swactory-worker                                   # Linux
 launchctl kickstart -k "gui/$(id -u)/io.github.skissane.swactory-worker"   # macOS
 ```
-
-With `--isolate`, jobs that use Claude Code or Codex still take turns.
 
 Every worker needs `uv` on `PATH` and can run versions that staff select from PyPI or `sjktools/repoutils`.
 For Latest main, the worker resolves the head of `main` when the job starts.
@@ -349,6 +352,7 @@ uv tool upgrade repoutils
 ```
 
 It installs a release of `main`'s head as the first install did, and keeps the two releases before the current one.
+On upgrade, `worker-install` removes any old `--isolate`, `--on-host` or `--jobs` flags from `worker.env` and hands their values to the controller on the worker's first report.
 `--target=<commit>` installs another commit instead.
 
 ### From a checkout
@@ -381,6 +385,7 @@ An image from before releases has no installer, so it can't go back that far.
 The commit in a backup's name is the one that was being upgraded to.
 
 To roll a worker back, run `~/.local/share/swactory-worker/current/.venv/bin/swactory worker-install --target=<commit>`, which uses the release it kept, if it has.
+A worker from before its settings moved to the controller won't start without `--isolate` or `--on-host` in `SWACTORY_WORKER_OPTIONS`, so add the one you want back to `worker.env`, with any `--jobs`, before you roll back that far.
 
 ## Uninstalling
 

@@ -18,7 +18,7 @@ from django.views.decorators.http import require_POST, require_safe
 
 from swactory import protocol
 from swactory.core import cf_access, github, jobs
-from swactory.core.forms import JobForm, PortfolioForm
+from swactory.core.forms import JobForm, PortfolioForm, WorkerSettingsForm
 from swactory.core.models import GitHubLogin, Job, LogLine, Portfolio, Worker
 
 JOBS_PER_PAGE = 50
@@ -182,6 +182,17 @@ def workers(request: HttpRequest) -> HttpResponse:
     running = Job.objects.filter(status__in=[Job.Status.RUNNING, Job.Status.CANCELLING]).defer("result")
     found = Worker.objects.prefetch_related(Prefetch("jobs", queryset=running, to_attr="running"))
     return render(request, "core/workers.html", {"workers": found, "commit_base": settings.SWACTORY_COMMIT_URL_BASE})
+
+
+def edit_worker(request: HttpRequest, worker_id: int) -> HttpResponse:
+    """The form that changes a worker's settings."""
+    check_staff(request)
+    worker = get_object_or_404(Worker, pk=worker_id)
+    form = WorkerSettingsForm(request.POST or None, instance=worker, label_suffix="")
+    if request.method == "POST" and form.is_valid():
+        form.save()
+        return redirect("workers")
+    return render(request, "core/edit_worker.html", {"form": form, "worker": worker})
 
 
 @require_safe

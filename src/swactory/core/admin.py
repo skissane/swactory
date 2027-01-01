@@ -12,6 +12,7 @@ from django.forms.models import BaseInlineFormSet
 from django.http import HttpRequest, HttpResponse
 from django.template.loader import render_to_string
 from django.template.response import TemplateResponse
+from django.utils import timezone
 from django.utils.cache import add_never_cache_headers
 
 from swactory.core import github, version, worker_tokens
@@ -92,9 +93,36 @@ class PortfolioAdmin(admin.ModelAdmin[Portfolio]):
 
 @admin.register(Worker)
 class WorkerAdmin(admin.ModelAdmin[Worker]):
-    list_display = ("name", "enabled", "has_token", "has_service_token", "commit", "bundled_repoutils", "last_seen_at")
-    readonly_fields = ("created_at", "last_seen_at", "has_token", "commit", "bundled_repoutils", "version_reported_at")
+    list_display = (
+        "name",
+        "enabled",
+        "max_jobs",
+        "isolate",
+        "settings_error",
+        "has_token",
+        "has_service_token",
+        "commit",
+        "bundled_repoutils",
+        "last_seen_at",
+    )
+    readonly_fields = (
+        "created_at",
+        "last_seen_at",
+        "has_token",
+        "commit",
+        "bundled_repoutils",
+        "version_reported_at",
+        "settings_error",
+        "settings_updated_at",
+    )
     actions = ("issue_token", "revoke_tokens")
+
+    @override
+    def save_model(self, request: HttpRequest, obj: Worker, form: Any, change: bool) -> None:
+        if any(field in form.changed_data for field in ("max_jobs", "isolate")):
+            obj.settings_updated_at = timezone.now()
+            obj.settings_error = ""
+        super().save_model(request, obj, form, change)
 
     @admin.display(ordering="sha")
     def commit(self, worker: Worker) -> str:
