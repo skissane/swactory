@@ -642,6 +642,8 @@ def test_say(capsys: pytest.CaptureFixture[str]) -> None:
     sleep.assert_called_once_with(2)
     install.System().say("hello")
     assert capsys.readouterr().out == "hello\n"
+    with mock.patch.object(install, "linger_off", return_value=True):
+        assert install.System().linger_off()
 
 
 def test_remove(tmp_path: Path) -> None:

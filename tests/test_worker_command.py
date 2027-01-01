@@ -497,7 +497,16 @@ def test_malformed_migrated_settings_ignored(tmp_path: Path, content: str) -> No
     assert main._read_migrated_settings(path) is None
 
 
-def test_installed_worker_report(server: Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("linger_off", [False, True])
+def test_installed_worker_report(
+    server: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    linger_off: bool,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(install, "linger_off", lambda: linger_off)
     monkeypatch.setenv(TOKEN_VARIABLE, "token")
     monkeypatch.setenv("HOME", str(tmp_path))
     release = install.Paths().releases_dir / ("a" * 40)
@@ -505,4 +514,6 @@ def test_installed_worker_report(server: Server, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(EnvironmentCache, "_detect_bundled_version", lambda self: "1.2.3")
     server.answer = Answer(401)
     assert cli([*ARGS, "--controller", server.url, "--directory", str(tmp_path / "state")]) == 1
-    assert server.bodies == [{"sha": "a" * 40, "upgrades": True, "repoutils_version": "1.2.3"}]
+    report = {"sha": "a" * 40, "upgrades": True, "repoutils_version": "1.2.3"}
+    assert server.bodies == [report | {"linger_off": True} if linger_off else report]
+    assert ("Linger is off" in caplog.text) is linger_off
