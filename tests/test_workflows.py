@@ -801,3 +801,20 @@ def test_refresh_button_retries_a_first_load_that_failed(
     html = admin_client.post(url, {"refresh": "1"}).content.decode()
     assert paths
     assert "rate limited" not in html
+
+
+def test_a_refresh_in_progress_loads_again_until_it_ends(admin_client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    portfolio = Portfolio.objects.create(name="Shop")
+    repo = PortfolioRepository.objects.create(portfolio=portfolio, name="owner/repo")
+    _make_snapshot()
+    now = timezone.now()
+    RepositoryWorkflows.objects.create(repository="owner/repo", fetched_at=now, attempted_at=now, refreshing_since=now)
+    monkeypatch.setattr(github, "get_conditional", lambda *args, **kwargs: pytest.fail("another request is fetching"))
+    url = reverse("repository_workflows", args=[portfolio.pk, repo.pk])
+    poll = f'hx-post="{url}"\n          hx-trigger="load delay:2s"'
+    html = admin_client.post(url).content.decode()
+    assert "Refresh in progress…" in html and poll in html
+
+    RepositoryWorkflows.objects.update(refreshing_since=None)
+    html = admin_client.post(url).content.decode()
+    assert "Refresh in progress…" not in html and "load delay" not in html
