@@ -6,6 +6,7 @@ from typing import Any, override
 from urllib.parse import urlencode
 
 from django.conf import settings
+from django.contrib import messages
 from django.contrib.auth import views as auth_views
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied
@@ -199,7 +200,12 @@ def upgrade_worker(request: HttpRequest, worker_id: int) -> HttpResponse:
     check_staff(request)
     worker = get_object_or_404(Worker, pk=worker_id)
     target = version.running_sha().lower()
-    if protocol.is_full_sha(target) and worker.is_out_of_date:
+    if not worker.self_upgrades:
+        messages.error(
+            request,
+            f"{worker} can't upgrade itself, as it's from before workers could. Run worker-install on it instead.",
+        )
+    elif protocol.is_full_sha(target) and worker.is_out_of_date:
         worker.upgrade_target_sha = target
         worker.upgrade_requested_at = timezone.now()
         worker.upgrade_error = ""
@@ -224,7 +230,9 @@ def upgrade_all_workers(request: HttpRequest) -> HttpResponse:
     check_staff(request)
     target = version.running_sha().lower()
     if protocol.is_full_sha(target):
-        Worker.objects.exclude(sha="").exclude(sha=target).exclude(upgrade_target_sha=target).update(
+        Worker.objects.filter(self_upgrades=True).exclude(sha="").exclude(sha=target).exclude(
+            upgrade_target_sha=target
+        ).update(
             upgrade_target_sha=target,
             upgrade_requested_at=timezone.now(),
             upgrade_error="",

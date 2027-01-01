@@ -115,6 +115,7 @@ class VersionIn(Schema):
     settings_error: str = Field(default="", max_length=protocol.MAX_SETTINGS_ERROR_LENGTH)
     initial_settings: WorkerSettingsSchema | None = None
     upgrade_error: str = Field(default="", max_length=protocol.MAX_UPGRADE_ERROR_LENGTH)
+    upgrades: bool = Field(default=False, description="Whether the worker upgrades itself when asked to.")
 
     @field_validator("sha")
     @classmethod
@@ -133,7 +134,6 @@ class VersionIn(Schema):
 
 class ClaimIn(VersionIn):
     lease: Lease
-    upgrades: bool = Field(default=False, description="Whether the worker upgrades itself when asked to.")
 
 
 class JobOut(Schema):
@@ -201,6 +201,9 @@ def _record_report(worker: Worker, body: VersionIn) -> None:
         worker.isolate = body.initial_settings.isolate
         worker.settings_updated_at = timezone.now()
         changed.extend(["max_jobs", "isolate", "settings_updated_at"])
+    if worker.self_upgrades != body.upgrades:
+        worker.self_upgrades = body.upgrades
+        changed.append("self_upgrades")
     if worker.settings_error != body.settings_error:
         worker.settings_error = body.settings_error
         changed.append("settings_error")
@@ -241,7 +244,7 @@ def claim(request: WorkerRequest, body: ClaimIn) -> dict[str, Job | dict[str, in
     """
     _record_report(request.auth, body)
     try:
-        claimed = jobs.claim(request.auth, body.lease, upgrades=body.upgrades)
+        claimed = jobs.claim(request.auth, body.lease)
     except jobs.LeaseError as e:
         raise HttpError(409, str(e)) from e
     request.auth.refresh_from_db(fields=["max_jobs", "isolate", "upgrade_target_sha"])

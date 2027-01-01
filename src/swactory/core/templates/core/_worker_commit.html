@@ -5,6 +5,10 @@
               title="Upgrading to {{ worker.upgrade_target_sha }}">Upgrading</span>
     {% elif worker.is_out_of_date %}
         <strong class="status status-lost" title="Controller runs {{ running_sha }}">Out of date</strong>
+        {% if worker.needs_manual_upgrade %}
+            <span class="status"
+                  title="This worker is from before workers could upgrade themselves, so run worker-install on it.">Upgrade by hand</span>
+        {% endif %}
     {% endif %}
 {% else %}
     unknown

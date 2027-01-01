@@ -60,7 +60,8 @@ def token(transactional_db: None) -> str:
 
 @pytest.fixture
 def controller(live_server: LiveServer, token: str) -> Switchable:
-    return Switchable(live_server.url, token)
+    # As an installed worker does, so that the controller holds back its jobs while it upgrades.
+    return Switchable(live_server.url, token, version={"upgrades": True})
 
 
 @pytest.fixture

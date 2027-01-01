@@ -1,6 +1,8 @@
 {% extends "core/base.html" %}
 {% block title %}Workers - swactory{% endblock title %}
 {% block content %}
+    {# Outside the polled part, as a message shows only once. #}
+    {% for message in messages %}<p class="panel repo-error" role="alert">{{ message }}</p>{% endfor %}
     <div id="workers"
          hx-get="{% url 'workers' %}"
          hx-trigger="every 5s"

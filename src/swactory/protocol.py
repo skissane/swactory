@@ -54,6 +54,8 @@ class WorkerVersion(TypedDict, total=False):
 
     sha: str
     repoutils_version: str
+    # Whether it upgrades itself when the controller asks, which only a worker installed from a release can.
+    upgrades: bool
 
 
 class WorkerSettings(NamedTuple):

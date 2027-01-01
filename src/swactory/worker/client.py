@@ -162,7 +162,7 @@ class Controller:
         upgrade_error: str = "",
     ) -> ClaimReply:
         """Claim a job, if there is one, along with the worker's current settings."""
-        body = {**self._report_body(settings_error, initial_settings, upgrade_error), "lease": lease, "upgrades": True}
+        body = {**self._report_body(settings_error, initial_settings, upgrade_error), "lease": lease}
         answer = self._post("claim", body)
         job: dict[str, Any] | None = answer["job"]
         return ClaimReply(job=job, settings=_parse_settings(answer), upgrade_target=_parse_upgrade_target(answer))

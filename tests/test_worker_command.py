@@ -299,7 +299,7 @@ def test_version_on_heartbeat_and_claim(server: Server) -> None:
             "initial_settings": {"max_jobs": 3, "isolate": True},
             "upgrade_error": "boom",
         },
-        {**report, "lease": "lease", "upgrades": True},
+        {**report, "lease": "lease"},
     ]
 
 
@@ -356,7 +356,7 @@ def test_migrated_settings_sent_and_removed(server: Server, tmp_path: Path, monk
     server.answer = Answer(200, b'{"name":"box","enabled":true,"settings":{"max_jobs":2,"isolate":false}}')
     state = tmp_path / "state"
     assert cli([*ARGS, "--controller", server.url, "--directory", str(state)]) == 0
-    assert server.bodies == [{"sha": "a" * 40, "initial_settings": {"max_jobs": 2, "isolate": False}}]
+    assert server.bodies == [{"sha": "a" * 40, "upgrades": True, "initial_settings": {"max_jobs": 2, "isolate": False}}]
     assert not migrated.exists()
     store = Store(state)
     try:
@@ -496,4 +496,4 @@ def test_installed_worker_report(server: Server, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(EnvironmentCache, "_detect_bundled_version", lambda self: "1.2.3")
     server.answer = Answer(401)
     assert cli([*ARGS, "--controller", server.url, "--directory", str(tmp_path / "state")]) == 1
-    assert server.bodies == [{"sha": "a" * 40, "repoutils_version": "1.2.3"}]
+    assert server.bodies == [{"sha": "a" * 40, "upgrades": True, "repoutils_version": "1.2.3"}]
