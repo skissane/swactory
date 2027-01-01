@@ -67,6 +67,10 @@ class WorkerOut(Schema):
     sha: str
     repoutils_version: str
     version_reported_at: datetime | None
+    max_jobs: int = Field(description="How many jobs this worker may run at once.")
+    isolate: bool = Field(description="Whether agents run in microVMs instead of on the host.")
+    settings_error: str = Field(description="Why the worker refused its settings, if it did.")
+    settings_updated_at: datetime | None
     is_connected: bool = Field(description="Whether it called lately, as a worker does every few seconds.")
 
 

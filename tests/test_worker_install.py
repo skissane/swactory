@@ -1,6 +1,7 @@
 """Tests for `swactory worker-install` and `swactory worker-service`, which use nothing from Django."""
 
 import io
+import json
 import os
 import plistlib
 import stat
@@ -246,7 +247,8 @@ def test_the_release_sets_up_systemd(tmp_path: Path) -> None:
     assert (
         "\nSWACTORY_CONTROLLER=https://swactory.example.com\nSWACTORY_WORKER_TOKEN=swactory_worker_abc-1\n" in settings
     )
-    assert "\nSWACTORY_WORKER_OPTIONS=--isolate\n" in settings
+    assert "\nSWACTORY_WORKER_OPTIONS=" not in settings
+    assert "\n#SWACTORY_WORKER_OPTIONS=\n" in settings
     assert stat.S_IMODE(paths.env_file.stat().st_mode) == 0o600
     assert paths.current.readlink() == paths.releases_dir / COMMIT
     assert paths.unit_file.read_text() == install.render_unit(paths.current)
@@ -308,15 +310,63 @@ def test_launchd_doesnt_unload(tmp_path: Path, capsys: pytest.CaptureFixture[str
     assert system.slept == 120
 
 
-def test_isolate_needs_apple_silicon(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_intel_mac_installs_without_refusing_options(tmp_path: Path) -> None:
     paths = install.Paths(tmp_path)
     make_release(paths, COMMIT)
     system = FakeSystem(system="darwin", machine="x86_64")
-    assert run_main(system, tmp_path, release=COMMIT) == 1
-    assert "--isolate needs Apple silicon on macOS; set SWACTORY_WORKER_OPTIONS=--on-host" in capsys.readouterr().err
-    assert system.commands == []
-    paths.env_file.write_text(paths.env_file.read_text().replace("=--isolate", '="--on-host --jobs 2"'))
-    assert run_main(FakeSystem(system="darwin", machine="x86_64"), tmp_path, release=COMMIT) == 0
+    assert run_main(system, tmp_path, release=COMMIT) == 0
+    assert system.commands
+
+
+def test_migrate_env_file_strips_moved_options(tmp_path: Path) -> None:
+    paths = install.Paths(tmp_path)
+    make_release(paths, COMMIT)
+    custom_dir = tmp_path / "custom-state"
+    paths.env_file.parent.mkdir(parents=True)
+    paths.env_file.write_text(
+        "SWACTORY_CONTROLLER=https://swactory.example.com\n"
+        "SWACTORY_WORKER_TOKEN=tok\n"
+        f'SWACTORY_WORKER_OPTIONS="--on-host --jobs 3 --directory {custom_dir} --allow-http"\n'
+    )
+    paths.env_file.chmod(0o600)
+    system = FakeSystem()
+    assert run_main(system, tmp_path, release=COMMIT) == 0
+    assert stat.S_IMODE(paths.env_file.stat().st_mode) == 0o600
+    assert install.parse_env_file(paths.env_file.read_text()) == {
+        "SWACTORY_CONTROLLER": "https://swactory.example.com",
+        "SWACTORY_WORKER_TOKEN": "tok",
+        "SWACTORY_WORKER_OPTIONS": f"--directory {custom_dir} --allow-http",
+    }
+    migrated = custom_dir / install.MIGRATED_SETTINGS_FILE
+    assert stat.S_IMODE(migrated.stat().st_mode) == 0o600
+    assert json.loads(migrated.read_text()) == {"max_jobs": 3, "isolate": False}
+    assert any("Removed --isolate/--on-host/--jobs" in line for line in system.said)
+
+
+def test_migrate_env_file_defaults_state_dir_and_comments_empty_options(tmp_path: Path) -> None:
+    paths = install.Paths(tmp_path)
+    make_release(paths, COMMIT)
+    paths.env_file.parent.mkdir(parents=True)
+    paths.env_file.write_text(
+        "SWACTORY_CONTROLLER=https://swactory.example.com\n"
+        "SWACTORY_WORKER_TOKEN=tok\n"
+        "SWACTORY_WORKER_OPTIONS=--isolate --jobs=2\n"
+    )
+    assert run_main(FakeSystem(), tmp_path, release=COMMIT) == 0
+    assert "\n#SWACTORY_WORKER_OPTIONS=\n" in paths.env_file.read_text()
+    assert json.loads((paths.state_dir / install.MIGRATED_SETTINGS_FILE).read_text()) == {
+        "max_jobs": 2,
+        "isolate": True,
+    }
+
+
+def test_migrate_env_file_invalid_quotes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    paths = install.Paths(tmp_path)
+    make_release(paths, COMMIT)
+    paths.env_file.parent.mkdir(parents=True)
+    paths.env_file.write_text('SWACTORY_WORKER_OPTIONS="--isolate\n')
+    assert run_main(FakeSystem(), tmp_path, release=COMMIT) == 1
+    assert "invalid SWACTORY_WORKER_OPTIONS" in capsys.readouterr().err
 
 
 def test_old_releases_are_pruned(tmp_path: Path) -> None:
@@ -414,7 +464,6 @@ def test_a_service_token_alone(tmp_path: Path) -> None:
     assert system.questions == 4
     assert install.parse_env_file(paths.env_file.read_text()) == {
         "SWACTORY_CONTROLLER": "https://swactory.example.com",
-        "SWACTORY_WORKER_OPTIONS": "--isolate",
         "SWACTORY_CF_ACCESS_CLIENT_ID": "0123abcd.access",
         "SWACTORY_CF_ACCESS_CLIENT_SECRET": "c0ffee",
     }

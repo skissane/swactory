@@ -330,11 +330,24 @@ def add_jobs() -> tuple[int, int]:
         sha=os.environ["SWACTORY_COMMIT_ID"],
         repoutils_version="0.7.0",
         version_reported_at=now,
+        max_jobs=2,
+        isolate=True,
     )
     linux = Worker.objects.create(
-        name="linux-box", last_seen_at=now, sha="b" * 40, repoutils_version="0.6.0", version_reported_at=now
+        name="linux-box",
+        last_seen_at=now,
+        sha="b" * 40,
+        repoutils_version="0.6.0",
+        version_reported_at=now,
+        max_jobs=1,
+        isolate=False,
     )
-    Worker.objects.create(name="old-laptop", last_seen_at=now - timedelta(days=9), enabled=False)
+    Worker.objects.create(
+        name="old-laptop",
+        last_seen_at=now - timedelta(days=9),
+        enabled=False,
+        settings_error="Isolated mode needs Apple silicon on macOS; switch this worker to on-host.",
+    )
 
     def submit(command: str, target: str, harness: str = "claude", **options: str | bool) -> Job:
         url = f"https://github.com/owner/{target}"
@@ -406,6 +419,8 @@ def take(page: Page, url: str, running: int, finished: int) -> None:
     page.emulate_media(color_scheme="light")
     page.goto(f"{url}/workers/")
     save("06-workers")
+    page.get_by_label("Edit mac-mini").click()
+    save("23-edit-worker")
     page.goto(f"{url}/portfolios/")
     save("07-portfolios")
     page.get_by_label("Edit Shop").click()

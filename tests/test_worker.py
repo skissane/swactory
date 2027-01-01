@@ -16,9 +16,10 @@ from pytest_django.live_server_helper import LiveServer
 
 from swactory.core import jobs, worker_tokens
 from swactory.core.models import Job, LogLine, Worker
+from swactory.protocol import WorkerSettings
 from swactory.worker import process
 from swactory.worker.client import CallError, Controller, Ending, Line
-from swactory.worker.main import work
+from swactory.worker.main import check_settings, work
 from swactory.worker.repoutils import EnvironmentCache, PreparedRepoutils, PrepareError
 from swactory.worker.runner import Runner, Settings, Stop, Timing
 from swactory.worker.store import Store, StoredJob
@@ -81,11 +82,13 @@ def start(controller: Controller, store: Store, tmp_path: Path) -> Iterator[Star
         slots: int = 1,
         *,
         repoutils_cache: EnvironmentCache | None = None,
+        check: Callable[[WorkerSettings], str | None] = check_settings,
     ) -> Stop:
+        Worker.objects.filter(name="mac").update(max_jobs=slots, isolate=isolate)
         cache = repoutils_cache or EnvironmentCache(tmp_path / "cache", repoutils)
         settings = Settings(repoutils, isolate, cache, timing)
         stop = Stop()
-        thread = threading.Thread(target=work, args=(controller, store, settings, stop, slots))
+        thread = threading.Thread(target=work, args=(controller, store, settings, stop), kwargs={"check": check})
         thread.start()
         running.append((stop, thread))
         return stop
@@ -244,7 +247,7 @@ def test_a_claim_with_a_used_lease(start: Start, controller: Controller, store: 
     first, second = submit(), submit()
     lease = store.next_lease()
     assert store.next_lease() == lease
-    assert controller.claim(lease)
+    assert controller.claim(lease).job
     controller.update(first.pk, lease, [], Ending(0, ""))
     start()
     wait_for(lambda: status(second) == "succeeded")
@@ -252,8 +255,9 @@ def test_a_claim_with_a_used_lease(start: Start, controller: Controller, store: 
 
 def test_a_restart_after_a_crash(live_server: LiveServer, token: str, tmp_path: Path) -> None:
     """The worker runs as its owner runs it, from a shell's background job, which ignores SIGINT."""
+    Worker.objects.filter(name="mac").update(isolate=False)
     job = submit("wait")
-    args = ["--controller", live_server.url, "--on-host"]
+    args = ["--controller", live_server.url]
     args += ["--directory", str(tmp_path / "state"), "--repoutils", " ".join(FAKE)]
     code = "import signal; signal.signal(signal.SIGINT, signal.SIG_IGN); "
     code += "from swactory.cli import main; raise SystemExit(main())"
@@ -288,7 +292,7 @@ def test_resuming_stops_what_was_left_running(
     controller: Controller, store: Store, model: str, worker_settings: Settings
 ) -> None:
     job = submit(model)
-    claimed = controller.claim(lease := store.next_lease())
+    claimed = controller.claim(lease := store.next_lease()).job
     assert claimed is not None
     store.add_job(job.pk, lease)
     worker_settings = worker_settings._replace(timing=FAST._replace(interrupt=0.5))
@@ -305,7 +309,7 @@ def test_resuming_stops_what_was_left_running(
 def test_resuming_a_job_that_never_started(controller: Controller, store: Store, worker_settings: Settings) -> None:
     job = submit()
     lease = store.next_lease()
-    assert controller.claim(lease)
+    assert controller.claim(lease).job
     store.add_job(job.pk, lease)
     Runner(controller, store, worker_settings, Stop(), store.jobs()[0]).resume()
     assert status(job) == "failed"
@@ -315,7 +319,7 @@ def test_resuming_a_job_that_never_started(controller: Controller, store: Store,
 def test_a_job_that_the_worker_refuses(controller: Controller, store: Store, worker_settings: Settings) -> None:
     job = submit()
     lease = store.next_lease()
-    claimed = controller.claim(lease)
+    claimed = controller.claim(lease).job
     assert claimed is not None
     store.add_job(job.pk, lease)
     changed = {**claimed, "command": "tidy"}
@@ -329,7 +333,7 @@ def test_a_worker_that_fails_stops_the_command(
 ) -> None:
     job = submit("wait")
     lease = store.next_lease()
-    claimed = controller.claim(lease)
+    claimed = controller.claim(lease).job
     assert claimed is not None
     store.add_job(job.pk, lease)
     runner = Runner(controller, store, worker_settings, Stop(), store.jobs()[0])
@@ -566,3 +570,69 @@ def test_cancelling_while_preparing(start: Start, tmp_path: Path, monkeypatch: p
     wait_for(lambda: len(log(job)) == 2)
     assert log(job)[1] == "swactory: Stopping, as someone cancelled the job."
     assert released == [True]
+
+
+def test_lowering_max_jobs_keeps_running_jobs_and_raising_claims_more(start: Start) -> None:
+    first, second = submit("wait"), submit("wait")
+    start(slots=2)
+    wait_for(lambda: status(first) == "running" and status(second) == "running")
+    Worker.objects.filter(name="mac").update(max_jobs=1)
+    third = submit("wait")
+    time.sleep(0.2)
+    # Neither running job was stopped, and the third waits until running count drops below 1.
+    assert (status(first), status(second), status(third)) == ("running", "running", "queued")
+    jobs.cancel(first.pk)
+    wait_for(lambda: status(first) == "cancelled")
+    time.sleep(0.2)
+    assert (status(second), status(third)) == ("running", "queued")
+    # Raising max_jobs while at capacity is picked up via heartbeat without waiting for second to finish.
+    Worker.objects.filter(name="mac").update(max_jobs=2)
+    wait_for(lambda: status(third) == "running")
+
+
+def test_changing_isolate_applies_to_later_claims(start: Start, store: Store) -> None:
+    first = submit()
+    start(isolate=True)
+    wait_for(lambda: status(first) == "succeeded")
+    assert "--isolate" in json.loads(first.result)["args"]
+    assert store.get_settings() == WorkerSettings(1, True)
+
+    Worker.objects.filter(name="mac").update(isolate=False)
+    second = submit()
+    wait_for(lambda: status(second) == "succeeded")
+    assert "--isolate" not in json.loads(second.result)["args"]
+    assert store.get_settings() == WorkerSettings(1, False)
+
+
+def test_refused_settings_reported_and_recovered(start: Start) -> None:
+    job = submit()
+
+    def intel_mac(s: WorkerSettings) -> str | None:
+        return check_settings(s, system="darwin", machine="x86_64")
+
+    start(isolate=True, check=intel_mac)
+    wait_for(lambda: Worker.objects.get(name="mac").settings_error)
+    assert "Apple silicon" in Worker.objects.get(name="mac").settings_error
+    assert status(job) == "queued"
+
+    Worker.objects.filter(name="mac").update(isolate=False)
+    wait_for(lambda: status(job) == "succeeded")
+    assert Worker.objects.get(name="mac").settings_error == ""
+    assert "--isolate" not in json.loads(job.result)["args"]
+
+
+def test_cached_settings_survive_restart(tmp_path: Path) -> None:
+    state_dir = tmp_path / "cached"
+    store = Store(state_dir)
+    try:
+        assert store.get_settings() is None
+        store.set_settings(WorkerSettings(3, False))
+        assert store.get_settings() == WorkerSettings(3, False)
+        store.set_settings(WorkerSettings(2, True))
+    finally:
+        store.close()
+    reopened = Store(state_dir)
+    try:
+        assert reopened.get_settings() == WorkerSettings(2, True)
+    finally:
+        reopened.close()

@@ -314,8 +314,8 @@ def test_a_lost_job(client: Client, worker: Worker) -> None:
 
 def test_the_list_of_workers(client: Client) -> None:
     assert "There are no workers yet" in page(client, "/workers/")
-    busy = Worker.objects.create(name="mac", last_seen_at=timezone.now())
-    Worker.objects.create(name="new")
+    busy = Worker.objects.create(name="mac", last_seen_at=timezone.now(), max_jobs=2, isolate=True)
+    Worker.objects.create(name="new", isolate=False, settings_error="<script>bad</script>")
     Worker.objects.create(name="old", last_seen_at=timezone.now() - timedelta(hours=1), enabled=False)
     job = start(busy)
     html = page(client, "/workers/")
@@ -323,7 +323,38 @@ def test_the_list_of_workers(client: Client) -> None:
     assert html.count("Connected") == 1
     assert "Never" in html
     assert "takes no new jobs" in html
+    assert "Isolated, 2 jobs" in html
+    assert "On host, 1 job" in html
+    assert "Settings refused" in html
+    assert "&lt;script&gt;bad&lt;/script&gt;" in html
+    assert "<script>bad</script>" not in html
+    assert f'href="/workers/{busy.pk}/settings/"' not in html
     assert f'<a href="/jobs/{job.pk}/">Job {job.pk}</a>' in html
+
+
+def test_editing_worker_settings(client: Client, user: User) -> None:
+    worker = Worker.objects.create(name="mac", settings_error="Isolated mode needs Apple silicon.")
+    path = f"/workers/{worker.pk}/settings/"
+    assert client.get(path).status_code == 403
+    assert client.post(path, {"max_jobs": "2"}).status_code == 403
+
+    user.is_staff = True
+    user.save()
+    assert f'href="{path}"' in page(client, "/workers/")
+    assert client.get("/workers/999/settings/").status_code == 404
+    html = page(client, path)
+    assert "mac settings" in html
+    assert "Isolated mode needs Apple silicon." in html
+
+    bad = client.post(path, {"max_jobs": "0"})
+    assert bad.status_code == 200
+    assert "greater than or equal to 1" in bad.content.decode()
+
+    response = client.post(path, {"max_jobs": "3"})
+    assert (response.status_code, response["Location"]) == (302, "/workers/")
+    worker.refresh_from_db()
+    assert (worker.max_jobs, worker.isolate, worker.settings_error) == (3, False, "")
+    assert worker.settings_updated_at is not None
 
 
 @pytest.mark.parametrize("path", ["", "log/", "updates/running/0/"])

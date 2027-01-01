@@ -7,7 +7,7 @@ import urllib.request
 from collections.abc import Sequence
 from typing import Any, NamedTuple, override
 
-from swactory.protocol import WorkerVersion
+from swactory.protocol import WorkerSettings, WorkerVersion
 
 TIMEOUT = 30.0
 # Cloudflare's Browser Integrity Check refuses urllib's own User-Agent, Python-urllib, with "error code: 1010".
@@ -48,6 +48,34 @@ class ServiceToken(NamedTuple):
     client_secret: str
 
 
+class HeartbeatReply(NamedTuple):
+    """What the controller answered to a heartbeat."""
+
+    name: str
+    enabled: bool
+    settings: WorkerSettings | None
+
+
+class ClaimReply(NamedTuple):
+    """What the controller answered to a claim."""
+
+    job: dict[str, Any] | None
+    settings: WorkerSettings | None
+
+
+def _parse_settings(answer: dict[str, Any]) -> WorkerSettings | None:
+    raw = answer.get("settings")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise CallError("The controller's settings aren't a JSON object.")
+    max_jobs = raw.get("max_jobs")
+    isolate = raw.get("isolate")
+    if isinstance(max_jobs, bool) or not isinstance(max_jobs, int) or not isinstance(isolate, bool):
+        raise CallError("The controller's settings are malformed.")
+    return WorkerSettings(max_jobs=max_jobs, isolate=isolate)
+
+
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
     """Fails on a redirect, as following one would send the token to wherever it points."""
 
@@ -83,14 +111,31 @@ class Controller:
             self._headers["CF-Access-Client-Secret"] = service_token.client_secret
         self._opener = urllib.request.build_opener(_NoRedirects)
 
-    def heartbeat(self) -> str:
-        """The name that the controller knows this worker by."""
-        return str(self._post("heartbeat", {**self._version})["name"])
+    def _report_body(self, settings_error: str, initial_settings: WorkerSettings | None) -> dict[str, Any]:
+        body: dict[str, Any] = {**self._version}
+        if settings_error:
+            body["settings_error"] = settings_error
+        if initial_settings is not None:
+            body["initial_settings"] = {"max_jobs": initial_settings.max_jobs, "isolate": initial_settings.isolate}
+        return body
 
-    def claim(self, lease: str) -> dict[str, Any] | None:
-        """A job to run, if there is one."""
-        job: dict[str, Any] | None = self._post("claim", {**self._version, "lease": lease})["job"]
-        return job
+    def heartbeat(self, *, settings_error: str = "", initial_settings: WorkerSettings | None = None) -> HeartbeatReply:
+        """Report to the controller and return what it knows about this worker."""
+        answer = self._post("heartbeat", self._report_body(settings_error, initial_settings))
+        return HeartbeatReply(
+            name=str(answer["name"]),
+            enabled=bool(answer.get("enabled", True)),
+            settings=_parse_settings(answer),
+        )
+
+    def claim(
+        self, lease: str, *, settings_error: str = "", initial_settings: WorkerSettings | None = None
+    ) -> ClaimReply:
+        """Claim a job, if there is one, along with the worker's current settings."""
+        body = {**self._report_body(settings_error, initial_settings), "lease": lease}
+        answer = self._post("claim", body)
+        job: dict[str, Any] | None = answer["job"]
+        return ClaimReply(job=job, settings=_parse_settings(answer))
 
     def update(
         self,

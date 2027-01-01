@@ -33,14 +33,14 @@ run *args:
     uv run python manage.py ensure_superuser
     SWACTORY_GITHUB_TOKEN="${SWACTORY_GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}" uv run python manage.py runserver {{ quote(port) }} {{ args }}
 
-# Run a worker for the development server, which `just run` starts (add --on-host to run agents on this machine, not in microVMs)
+# Run a worker for the development server, which `just run` starts
 [positional-arguments]
-run-worker *args='--isolate':
+run-worker *args:
     #!/usr/bin/env bash
     set -euo pipefail
     SWACTORY_WORKER_TOKEN="$(uv run python manage.py worker_token development --verbosity 0)"
     export SWACTORY_WORKER_TOKEN
-    exec uv run swactory worker --controller http://127.0.0.1:{{ quote(port) }} --directory .worker "${@:---isolate}"
+    exec uv run swactory worker --controller http://127.0.0.1:{{ quote(port) }} --directory .worker "$@"
 
 # Check that compose/compose.yaml is valid with compose/example.env's values
 compose-check:

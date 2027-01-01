@@ -27,6 +27,13 @@ REPOUTILS_SOURCES = frozenset({"bundled", "latest", "main", "version", "git"})
 MAX_REPOUTILS_REF_LENGTH = 100
 MAX_REPOUTILS_RESOLVED_LENGTH = 100
 
+# Worker settings kept on the controller.
+DEFAULT_WORKER_JOBS = 1
+MIN_WORKER_JOBS = 1
+MAX_WORKER_JOBS = 64
+DEFAULT_WORKER_ISOLATE = True
+MAX_SETTINGS_ERROR_LENGTH = 500
+
 _TARGET = re.compile(
     r"https://(?:www\.)?github\.com/([a-z0-9][a-z0-9-]*/[a-z0-9._-]+)/(issues|pull)/([1-9][0-9]*)/?",
     re.IGNORECASE | re.ASCII,
@@ -46,6 +53,13 @@ class WorkerVersion(TypedDict, total=False):
 
     sha: str
     repoutils_version: str
+
+
+class WorkerSettings(NamedTuple):
+    """The settings that the controller keeps for a worker."""
+
+    max_jobs: int
+    isolate: bool
 
 
 class Target(NamedTuple):

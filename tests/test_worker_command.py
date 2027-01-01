@@ -6,18 +6,19 @@ import sys
 import threading
 from collections.abc import Iterator
 from pathlib import Path
-from typing import NamedTuple, override
+from typing import Any, NamedTuple, override
 
 import pytest
 
 from swactory.cli import main as cli
+from swactory.protocol import WorkerSettings
 from swactory.worker import install, main
 from swactory.worker.client import CallError, Controller, RefusedError, ServiceToken, TokenError
 from swactory.worker.process import CF_ACCESS_CLIENT_ID_VARIABLE, CF_ACCESS_CLIENT_SECRET_VARIABLE, TOKEN_VARIABLE
 from swactory.worker.repoutils import EnvironmentCache
 from swactory.worker.store import Store
 
-ARGS = ["worker", "--isolate", "--repoutils", "true"]
+ARGS = ["worker", "--repoutils", "true"]
 
 
 class Answer(NamedTuple):
@@ -31,7 +32,7 @@ class Server:
 
     def __init__(self) -> None:
         self.answer = Answer(200)
-        self.bodies: list[dict[str, str]] = []
+        self.bodies: list[dict[str, Any]] = []
         self.paths: list[str] = []
         self.headers: list[dict[str, str]] = []
         outer = self
@@ -142,9 +143,10 @@ def test_an_unreachable_controller() -> None:
     [
         (["--controller", "ftp://example.com"], "must be an http or https URL"),
         (["--controller", "http://example.com"], "must use https"),
-        (["--controller", "https://example.com", "--jobs", "0"], "isn't a number"),
+        (["--controller", "https://example.com", "--jobs", "2"], "unrecognized arguments"),
+        (["--controller", "https://example.com", "--isolate"], "unrecognized arguments"),
+        (["--controller", "https://example.com", "--on-host"], "unrecognized arguments"),
         (["--controller", "https://example.com", "--repoutils", "no-such-command"], "can't find repoutils"),
-        (["--controller", "https://example.com", "--on-host"], "not allowed with"),
     ],
 )
 def test_bad_options(args: list[str], message: str, capsys: pytest.CaptureFixture[str]) -> None:
@@ -177,13 +179,13 @@ def test_half_a_service_token(
 
 
 def test_a_service_token_without_a_token(
-    server: Server, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.delenv(TOKEN_VARIABLE, raising=False)
     monkeypatch.setenv(CF_ACCESS_CLIENT_ID_VARIABLE, "id.access")
     monkeypatch.setenv(CF_ACCESS_CLIENT_SECRET_VARIABLE, "secret")
     server.answer = Answer(401)
-    assert cli([*ARGS, "--controller", server.url]) == 1
+    assert cli([*ARGS, "--controller", server.url, "--directory", str(tmp_path)]) == 1
     assert "doesn't accept this worker's service token" in caplog.text
     assert "authorization" not in server.headers[0]
 
@@ -191,7 +193,10 @@ def test_a_service_token_without_a_token(
 def test_a_refused_token(server: Server, tmp_path: Path) -> None:
     (tmp_path / "token").write_text("token\n")
     server.answer = Answer(401)
-    assert cli([*ARGS, "--controller", server.url, "--token-file", str(tmp_path / "token")]) == 1
+    assert (
+        cli([*ARGS, "--controller", server.url, "--token-file", str(tmp_path / "token"), "--directory", str(tmp_path)])
+        == 1
+    )
 
 
 def test_running(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,12 +205,13 @@ def test_running(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv(CF_ACCESS_CLIENT_ID_VARIABLE, "id.access")
     monkeypatch.setenv(CF_ACCESS_CLIENT_SECRET_VARIABLE, "secret")
     server.answer = Answer(502)
-    args = [*ARGS, "--controller", server.url, "--directory", str(tmp_path), "--jobs", "3"]
-    used: list[object] = []
+    args = [*ARGS, "--controller", server.url, "--directory", str(tmp_path)]
+    called = 0
 
-    def work(*args: object) -> None:
+    def work(*_args: object, **_kwargs: object) -> None:
+        nonlocal called
         assert signal.getsignal(signal.SIGINT) not in (signal.SIG_IGN, signal.default_int_handler)
-        used.append(args[-1])
+        called += 1
 
     monkeypatch.setattr(EnvironmentCache, "_detect_bundled_version", lambda self: "")
     monkeypatch.setattr(main, "work", work)
@@ -215,7 +221,7 @@ def test_running(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     store.close()
     assert cli(args) == 0
     assert server.bodies[0] == {}
-    assert used == [3, 3]
+    assert called == 2
     assert server.headers[0]["cf-access-client-id"] == "id.access"
 
 
@@ -227,11 +233,11 @@ def test_the_bundled_repoutils_by_default(monkeypatch: pytest.MonkeyPatch, tmp_p
     repoutils.write_text("#!/bin/sh\n")
     repoutils.chmod(0o755)
     monkeypatch.setattr(sys, "executable", str(bin_dir / "python"))
-    args = main._parse_args(["--controller", "https://example.com", "--isolate"])
+    args = main._parse_args(["--controller", "https://example.com"])
     assert args.repoutils == [str(repoutils)]
     repoutils.unlink()
     with pytest.raises(SystemExit):
-        main._parse_args(["--controller", "https://example.com", "--isolate"])
+        main._parse_args(["--controller", "https://example.com"])
 
 
 def test_cache_directory_and_required_uv(
@@ -242,7 +248,6 @@ def test_cache_directory_and_required_uv(
         [
             "--controller",
             "https://example.com",
-            "--isolate",
             "--repoutils",
             "true",
             "--repoutils-cache-dir",
@@ -254,17 +259,75 @@ def test_cache_directory_and_required_uv(
     real_which = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name: None if name == "uv" else real_which(name))
     with pytest.raises(SystemExit):
-        main._parse_args(["--controller", "https://example.com", "--isolate", "--repoutils", "true"])
+        main._parse_args(["--controller", "https://example.com", "--repoutils", "true"])
     assert "needs uv on PATH" in capsys.readouterr().err
 
 
 def test_version_on_heartbeat_and_claim(server: Server) -> None:
-    server.answer = Answer(200, b'{"name":"box","job":null}')
+    server.answer = Answer(200, b'{"name":"box","enabled":true,"job":null,"settings":{"max_jobs":2,"isolate":false}}')
     controller = Controller(server.url, "token", version={"sha": "a" * 40, "repoutils_version": "0.7.1"})
-    controller.heartbeat()
-    controller.claim("lease")
+    hb = controller.heartbeat(settings_error="err", initial_settings=WorkerSettings(3, True))
+    cl = controller.claim("lease")
+    assert (hb.name, hb.enabled, hb.settings) == ("box", True, WorkerSettings(2, False))
+    assert (cl.job, cl.settings) == (None, WorkerSettings(2, False))
     report = {"sha": "a" * 40, "repoutils_version": "0.7.1"}
-    assert server.bodies == [report, {**report, "lease": "lease"}]
+    assert server.bodies == [
+        {**report, "settings_error": "err", "initial_settings": {"max_jobs": 3, "isolate": True}},
+        {**report, "lease": "lease"},
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"name":"box","settings":"bad"}',
+        b'{"name":"box","settings":{"max_jobs":true,"isolate":true}}',
+        b'{"name":"box","settings":{"max_jobs":1,"isolate":"yes"}}',
+    ],
+)
+def test_malformed_settings_reply(server: Server, body: bytes) -> None:
+    server.answer = Answer(200, body)
+    with pytest.raises(CallError):
+        Controller(server.url, "token").heartbeat()
+
+
+def test_older_controller_without_settings(server: Server) -> None:
+    server.answer = Answer(200, b'{"name":"box","job":null}')
+    controller = Controller(server.url, "token")
+    assert controller.heartbeat().settings is None
+    assert controller.claim("lease").settings is None
+
+
+def test_check_settings() -> None:
+    assert main.check_settings(WorkerSettings(1, True), system="linux", machine="x86_64") is None
+    assert main.check_settings(WorkerSettings(1, True), system="darwin", machine="arm64") is None
+    assert main.check_settings(WorkerSettings(1, False), system="darwin", machine="x86_64") is None
+    assert "Apple silicon" in (main.check_settings(WorkerSettings(1, True), system="darwin", machine="x86_64") or "")
+    assert "Max jobs" in (main.check_settings(WorkerSettings(0, False), system="linux", machine="x86_64") or "")
+    assert "Max jobs" in (main.check_settings(WorkerSettings(99, False), system="linux", machine="x86_64") or "")
+
+
+def test_migrated_settings_sent_and_removed(server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(TOKEN_VARIABLE, "token")
+    monkeypatch.setattr(EnvironmentCache, "_detect_bundled_version", lambda self: "")
+    monkeypatch.setattr(main, "work", lambda *_args, **_kwargs: None)
+    migrated = tmp_path / install.MIGRATED_SETTINGS_FILE
+    migrated.write_text(json.dumps({"max_jobs": 2, "isolate": False}))
+    server.answer = Answer(200, b'{"name":"box","enabled":true,"settings":{"max_jobs":2,"isolate":false}}')
+    assert cli([*ARGS, "--controller", server.url, "--directory", str(tmp_path)]) == 0
+    assert server.bodies == [{"initial_settings": {"max_jobs": 2, "isolate": False}}]
+    assert not migrated.exists()
+    store = Store(tmp_path)
+    try:
+        assert store.get_settings() == WorkerSettings(2, False)
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("content", ["not-json", "[]", '{"max_jobs": 0, "isolate": true}'])
+def test_malformed_migrated_settings_ignored(tmp_path: Path, content: str) -> None:
+    (tmp_path / install.MIGRATED_SETTINGS_FILE).write_text(content)
+    assert main._read_migrated_settings(tmp_path) is None
 
 
 def test_installed_worker_report(server: Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -274,5 +337,5 @@ def test_installed_worker_report(server: Server, monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(main, "__file__", str(release / "src/swactory/worker/main.py"))
     monkeypatch.setattr(EnvironmentCache, "_detect_bundled_version", lambda self: "1.2.3")
     server.answer = Answer(401)
-    assert cli([*ARGS, "--controller", server.url]) == 1
+    assert cli([*ARGS, "--controller", server.url, "--directory", str(tmp_path / "state")]) == 1
     assert server.bodies == [{"sha": "a" * 40, "repoutils_version": "1.2.3"}]
