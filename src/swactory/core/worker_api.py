@@ -98,10 +98,15 @@ class WorkerOut(Schema):
     name: str
     enabled: bool = Field(description="Whether it may take new jobs.")
     settings: WorkerSettingsSchema
+    upgrade_target: str | None = Field(default=None, description="Commit SHA the worker should upgrade to, if any.")
 
     @staticmethod
     def resolve_settings(worker: Worker) -> dict[str, int | bool]:
         return {"max_jobs": worker.max_jobs, "isolate": worker.isolate}
+
+    @staticmethod
+    def resolve_upgrade_target(worker: Worker) -> str | None:
+        return worker.upgrade_target_sha or None
 
 
 class VersionIn(Schema):
@@ -109,6 +114,7 @@ class VersionIn(Schema):
     repoutils_version: str = Field(default="", max_length=protocol.MAX_REPOUTILS_REF_LENGTH)
     settings_error: str = Field(default="", max_length=protocol.MAX_SETTINGS_ERROR_LENGTH)
     initial_settings: WorkerSettingsSchema | None = None
+    upgrade_error: str = Field(default="", max_length=protocol.MAX_UPGRADE_ERROR_LENGTH)
 
     @field_validator("sha")
     @classmethod
@@ -127,6 +133,7 @@ class VersionIn(Schema):
 
 class ClaimIn(VersionIn):
     lease: Lease
+    upgrades: bool = Field(default=False, description="Whether the worker upgrades itself when asked to.")
 
 
 class JobOut(Schema):
@@ -147,6 +154,7 @@ class JobOut(Schema):
 class ClaimOut(Schema):
     job: JobOut | None = Field(description="Null if there's nothing for the worker to do.")
     settings: WorkerSettingsSchema
+    upgrade_target: str | None = Field(default=None, description="Commit SHA the worker should upgrade to, if any.")
 
 
 class LineIn(Schema):
@@ -177,11 +185,12 @@ class UpdateOut(Schema):
 
 
 def _record_report(worker: Worker, body: VersionIn) -> None:
-    """Save any changes to the worker's reported versions, settings error, or one-time initial settings.
+    """Save any changes to the worker's reported versions, settings, or upgrade status.
 
     Only changed fields are written, so repeated heartbeats with the same values don't write to the database.
     """
     changed: list[str] = []
+    sha_changed = worker.sha != body.sha
     if (worker.sha, worker.repoutils_version) != (body.sha, body.repoutils_version):
         worker.sha = body.sha
         worker.repoutils_version = body.repoutils_version
@@ -195,8 +204,26 @@ def _record_report(worker: Worker, body: VersionIn) -> None:
     if worker.settings_error != body.settings_error:
         worker.settings_error = body.settings_error
         changed.append("settings_error")
+    if worker.upgrade_target_sha and body.sha == worker.upgrade_target_sha:
+        worker.upgrade_target_sha = ""
+        worker.upgrade_requested_at = None
+        worker.upgrade_error = ""
+        changed.extend(["upgrade_target_sha", "upgrade_requested_at", "upgrade_error"])
+    elif body.upgrade_error:
+        if worker.upgrade_error != body.upgrade_error:
+            worker.upgrade_error = body.upgrade_error
+            changed.append("upgrade_error")
+        if worker.upgrade_target_sha:
+            worker.upgrade_target_sha = ""
+            changed.append("upgrade_target_sha")
+        if worker.upgrade_requested_at is not None:
+            worker.upgrade_requested_at = None
+            changed.append("upgrade_requested_at")
+    elif sha_changed and worker.upgrade_error and not worker.is_out_of_date:
+        worker.upgrade_error = ""
+        changed.append("upgrade_error")
     if changed:
-        worker.save(update_fields=changed)
+        worker.save(update_fields=list(dict.fromkeys(changed)))
 
 
 @router.post("/heartbeat", response=WorkerOut)
@@ -207,17 +234,22 @@ def heartbeat(request: WorkerRequest, body: VersionIn | None = None) -> Worker:
 
 
 @router.post("/claim", response=ClaimOut)
-def claim(request: WorkerRequest, body: ClaimIn) -> dict[str, Job | dict[str, int | bool] | None]:
+def claim(request: WorkerRequest, body: ClaimIn) -> dict[str, Job | dict[str, int | bool] | str | None]:
     """Take the oldest queued job for a repository in a portfolio.
 
     Claiming again with the same lease gives the same job.
     """
     _record_report(request.auth, body)
     try:
-        claimed = jobs.claim(request.auth, body.lease)
+        claimed = jobs.claim(request.auth, body.lease, upgrades=body.upgrades)
     except jobs.LeaseError as e:
         raise HttpError(409, str(e)) from e
-    return {"job": claimed, "settings": {"max_jobs": request.auth.max_jobs, "isolate": request.auth.isolate}}
+    request.auth.refresh_from_db(fields=["max_jobs", "isolate", "upgrade_target_sha"])
+    return {
+        "job": claimed,
+        "settings": {"max_jobs": request.auth.max_jobs, "isolate": request.auth.isolate},
+        "upgrade_target": request.auth.upgrade_target_sha or None,
+    }
 
 
 @router.post("/jobs/{job_id}/update", response=UpdateOut)

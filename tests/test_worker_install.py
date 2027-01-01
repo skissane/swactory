@@ -542,6 +542,9 @@ def test_the_command_line() -> None:
     with mock.patch.object(install, "service_main", return_value=6) as service:
         assert cli.main(["worker-service", "worker.env"]) == 6
     service.assert_called_once_with(["worker.env"], worker_main.main)
+    with mock.patch("swactory.worker.upgrade.run_upgrade", return_value=7) as run_upgrade:
+        assert cli.main(["worker-upgrade", "--target", COMMIT, "--directory", "/tmp/d"]) == 7
+    run_upgrade.assert_called_once_with(["--target", COMMIT, "--directory", "/tmp/d"])
 
 
 class Response(io.BytesIO):

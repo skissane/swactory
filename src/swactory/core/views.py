@@ -14,10 +14,11 @@ from django.db.models import Prefetch
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
+from django.utils import timezone
 from django.views.decorators.http import require_POST, require_safe
 
 from swactory import protocol
-from swactory.core import cf_access, github, jobs
+from swactory.core import cf_access, github, jobs, version
 from swactory.core.forms import JobForm, PortfolioForm, WorkerSettingsForm
 from swactory.core.models import GitHubLogin, Job, LogLine, Portfolio, Worker
 
@@ -180,8 +181,55 @@ def workers(request: HttpRequest) -> HttpResponse:
     """The list of workers."""
     jobs.expire_leases()
     running = Job.objects.filter(status__in=[Job.Status.RUNNING, Job.Status.CANCELLING]).defer("result")
-    found = Worker.objects.prefetch_related(Prefetch("jobs", queryset=running, to_attr="running"))
-    return render(request, "core/workers.html", {"workers": found, "commit_base": settings.SWACTORY_COMMIT_URL_BASE})
+    found = list(Worker.objects.prefetch_related(Prefetch("jobs", queryset=running, to_attr="running")))
+    return render(
+        request,
+        "core/workers.html",
+        {
+            "workers": found,
+            "commit_base": settings.SWACTORY_COMMIT_URL_BASE,
+            "can_upgrade_any": any(w.can_upgrade for w in found),
+        },
+    )
+
+
+@require_POST
+def upgrade_worker(request: HttpRequest, worker_id: int) -> HttpResponse:
+    """Ask one out-of-date worker to upgrade to the controller's running commit."""
+    check_staff(request)
+    worker = get_object_or_404(Worker, pk=worker_id)
+    target = version.running_sha().lower()
+    if protocol.is_full_sha(target) and worker.is_out_of_date:
+        worker.upgrade_target_sha = target
+        worker.upgrade_requested_at = timezone.now()
+        worker.upgrade_error = ""
+        worker.save(update_fields=["upgrade_target_sha", "upgrade_requested_at", "upgrade_error"])
+    return redirect("workers")
+
+
+@require_POST
+def cancel_worker_upgrade(request: HttpRequest, worker_id: int) -> HttpResponse:
+    """Withdraw a worker's pending upgrade, such as for a worker too old to act on it, or one that's offline.
+
+    A worker that has already started its upgrade finishes it.
+    """
+    check_staff(request)
+    Worker.objects.filter(pk=worker_id).update(upgrade_target_sha="", upgrade_requested_at=None)
+    return redirect("workers")
+
+
+@require_POST
+def upgrade_all_workers(request: HttpRequest) -> HttpResponse:
+    """Ask every out-of-date worker to upgrade to the controller's running commit."""
+    check_staff(request)
+    target = version.running_sha().lower()
+    if protocol.is_full_sha(target):
+        Worker.objects.exclude(sha="").exclude(sha=target).exclude(upgrade_target_sha=target).update(
+            upgrade_target_sha=target,
+            upgrade_requested_at=timezone.now(),
+            upgrade_error="",
+        )
+    return redirect("workers")
 
 
 def edit_worker(request: HttpRequest, worker_id: int) -> HttpResponse:

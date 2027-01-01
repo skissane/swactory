@@ -273,16 +273,33 @@ def test_cache_directory_and_required_uv(
 
 
 def test_version_on_heartbeat_and_claim(server: Server) -> None:
-    server.answer = Answer(200, b'{"name":"box","enabled":true,"job":null,"settings":{"max_jobs":2,"isolate":false}}')
+    target = "b" * 40
+    server.answer = Answer(
+        200,
+        json.dumps(
+            {
+                "name": "box",
+                "enabled": True,
+                "job": None,
+                "settings": {"max_jobs": 2, "isolate": False},
+                "upgrade_target": target,
+            }
+        ).encode(),
+    )
     controller = Controller(server.url, "token", version={"sha": "a" * 40, "repoutils_version": "0.7.1"})
-    hb = controller.heartbeat(settings_error="err", initial_settings=WorkerSettings(3, True))
+    hb = controller.heartbeat(settings_error="err", initial_settings=WorkerSettings(3, True), upgrade_error="boom")
     cl = controller.claim("lease")
-    assert (hb.name, hb.enabled, hb.settings) == ("box", True, WorkerSettings(2, False))
-    assert (cl.job, cl.settings) == (None, WorkerSettings(2, False))
+    assert (hb.name, hb.enabled, hb.settings, hb.upgrade_target) == ("box", True, WorkerSettings(2, False), target)
+    assert (cl.job, cl.settings, cl.upgrade_target) == (None, WorkerSettings(2, False), target)
     report = {"sha": "a" * 40, "repoutils_version": "0.7.1"}
     assert server.bodies == [
-        {**report, "settings_error": "err", "initial_settings": {"max_jobs": 3, "isolate": True}},
-        {**report, "lease": "lease"},
+        {
+            **report,
+            "settings_error": "err",
+            "initial_settings": {"max_jobs": 3, "isolate": True},
+            "upgrade_error": "boom",
+        },
+        {**report, "lease": "lease", "upgrades": True},
     ]
 
 
@@ -292,6 +309,8 @@ def test_version_on_heartbeat_and_claim(server: Server) -> None:
         b'{"name":"box","settings":"bad"}',
         b'{"name":"box","settings":{"max_jobs":true,"isolate":true}}',
         b'{"name":"box","settings":{"max_jobs":1,"isolate":"yes"}}',
+        b'{"name":"box","upgrade_target":"short"}',
+        b'{"name":"box","upgrade_target":123}',
     ],
 )
 def test_malformed_settings_reply(server: Server, body: bytes) -> None:
@@ -303,8 +322,10 @@ def test_malformed_settings_reply(server: Server, body: bytes) -> None:
 def test_older_controller_without_settings(server: Server) -> None:
     server.answer = Answer(200, b'{"name":"box","job":null}')
     controller = Controller(server.url, "token")
-    assert controller.heartbeat().settings is None
-    assert controller.claim("lease").settings is None
+    hb = controller.heartbeat()
+    cl = controller.claim("lease")
+    assert (hb.settings, hb.upgrade_target) == (None, None)
+    assert (cl.settings, cl.upgrade_target) == (None, None)
 
 
 def test_check_settings() -> None:
@@ -395,7 +416,13 @@ class _RefusingController(Controller):
         super().__init__("http://127.0.0.1:1", "token")
 
     @override
-    def heartbeat(self, *, settings_error: str = "", initial_settings: WorkerSettings | None = None) -> HeartbeatReply:
+    def heartbeat(
+        self,
+        *,
+        settings_error: str = "",
+        initial_settings: WorkerSettings | None = None,
+        upgrade_error: str = "",
+    ) -> HeartbeatReply:
         raise RefusedError("HTTP 403")
 
 
@@ -405,7 +432,12 @@ class _UnreachableController(Controller):
 
     @override
     def claim(
-        self, lease: str, *, settings_error: str = "", initial_settings: WorkerSettings | None = None
+        self,
+        lease: str,
+        *,
+        settings_error: str = "",
+        initial_settings: WorkerSettings | None = None,
+        upgrade_error: str = "",
     ) -> ClaimReply:
         raise CallError("connection refused")
 
@@ -415,9 +447,10 @@ def test_an_unreachable_claim_backs_off(tmp_path: Path, caplog: pytest.LogCaptur
     try:
         state = main._SettingsState(store, None)
         state.apply(WorkerSettings(1, False))
+        upg = main._UpgradeState(None, None)
         backoff = Backoff(Timing())
         settings = Settings(["true"], False, EnvironmentCache(tmp_path / "cache", ["true"]))
-        main._claim(_UnreachableController(), store, settings, Stop(), main._Threads(), backoff, state)
+        main._claim(_UnreachableController(), store, settings, Stop(), main._Threads(), backoff, state, upg)
         assert not backoff.is_due()
         assert "Couldn't claim a job: connection refused" in caplog.text
     finally:
@@ -438,9 +471,10 @@ def test_a_refused_heartbeat_backs_off(tmp_path: Path, caplog: pytest.LogCapture
     store = Store(tmp_path)
     try:
         state = main._SettingsState(store, None)
+        upg = main._UpgradeState(None, None)
         backoff = Backoff(Timing())
         settings = Settings(["true"], True, EnvironmentCache(tmp_path / "cache", ["true"]))
-        main._heartbeat(_RefusingController(), state, settings, main._Threads(), backoff)
+        main._heartbeat(_RefusingController(), state, upg, settings, main._Threads(), backoff)
         assert not backoff.is_due()
         assert "The controller refused a heartbeat: HTTP 403" in caplog.text
     finally:

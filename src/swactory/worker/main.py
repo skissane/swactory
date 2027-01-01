@@ -8,6 +8,7 @@ import platform
 import shlex
 import shutil
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -19,12 +20,13 @@ from pathlib import Path
 from swactory.protocol import (
     DEFAULT_WORKER_ISOLATE,
     DEFAULT_WORKER_JOBS,
+    MAX_UPGRADE_ERROR_LENGTH,
     MAX_WORKER_JOBS,
     MIN_WORKER_JOBS,
     WorkerSettings,
     WorkerVersion,
 )
-from swactory.worker import install
+from swactory.worker import install, upgrade
 from swactory.worker.client import CallError, Controller, RefusedError, ServiceToken, TokenError
 from swactory.worker.process import CF_ACCESS_CLIENT_ID_VARIABLE, CF_ACCESS_CLIENT_SECRET_VARIABLE, TOKEN_VARIABLE
 from swactory.worker.repoutils import EnvironmentCache
@@ -159,6 +161,121 @@ class _SettingsState:
         return False
 
 
+class _UpgradeState:
+    """Tracks a controller-requested self-upgrade across draining, launching, and error reporting."""
+
+    def __init__(
+        self,
+        own_sha: str | None,
+        directory: Path | None,
+        *,
+        timeout: float = upgrade.UPGRADE_TIMEOUT,
+        clock: Callable[[], float] = time.monotonic,
+        running: Callable[[subprocess.Popen[bytes] | None], bool] = upgrade.is_running,
+    ) -> None:
+        self._own_sha = own_sha
+        self._directory = directory
+        self._timeout = timeout
+        self._clock = clock
+        self._running = running
+        self.pending_target: str | None = None
+        self.launched_target: str | None = None
+        self._launched_at: float | None = None
+        self._process: subprocess.Popen[bytes] | None = None
+        self.pending_error: str = ""
+        if directory is not None and (result := upgrade.read_result(directory)) is not None:
+            if result.exit_code != 0 and result.target != own_sha:
+                self.pending_error = result.error or f"worker-install exited with status {result.exit_code}."
+                logger.error("Previous upgrade to %s failed: %s", result.target[:7], self.pending_error)
+            else:
+                upgrade.remove_result(directory)
+
+    @property
+    def is_upgrading(self) -> bool:
+        """Whether the worker is draining for or running an upgrade and should not claim new jobs."""
+        return self.pending_target is not None or self.launched_target is not None
+
+    def apply(self, target: str | None) -> bool:
+        """Record a successful controller reply. Return True if a new error should be sent immediately."""
+        if self.pending_error:
+            self.pending_error = ""
+            if self._directory is not None:
+                upgrade.remove_result(self._directory)
+        if target is None or target == self._own_sha:
+            if self.launched_target is None:
+                self.pending_target = None
+            return False
+        if self.launched_target == target:
+            return False
+        if self._own_sha is None or self._directory is None:
+            self.pending_error = "Worker is not running from an installed release, so it can't upgrade itself."
+            logger.error("%s", self.pending_error)
+            return True
+        if self.pending_target != target:
+            logger.info("Upgrade to %s requested; waiting for running jobs to finish.", target[:7])
+            self.pending_target = target
+        return False
+
+    def tick(
+        self,
+        active_jobs: int,
+        launch: Callable[[str, Path], subprocess.Popen[bytes] | None],
+    ) -> bool:
+        """Advance upgrade state. Return True if a failure should be reported to the controller immediately."""
+        if self.launched_target is not None:
+            return self._poll_launched()
+        # An earlier upgrade's error goes to the controller first, as it clears whatever target is pending then.
+        if self.pending_target is not None and active_jobs == 0 and not self.pending_error:
+            assert self._directory is not None
+            target = self.pending_target
+            logger.info("Starting upgrade to %s.", target[:7])
+            try:
+                process = launch(target, self._directory)
+            except upgrade.UpgradeLaunchError as e:
+                logger.error("Couldn't start upgrade to %s: %s", target[:7], e)
+                self.pending_target = None
+                self.pending_error = str(e)[:MAX_UPGRADE_ERROR_LENGTH]
+                return True
+            self.pending_target = None
+            self.launched_target = target
+            self._launched_at = self._clock()
+            self._process = process
+        return False
+
+    def _poll_launched(self) -> bool:
+        assert self.launched_target is not None
+        assert self._directory is not None
+        code = self._process.poll() if self._process is not None else None
+        result = upgrade.read_result(self._directory)
+        finished = result is not None and result.target == self.launched_target
+        error = ""
+        if result is not None and finished and result.exit_code != 0:
+            error = result.error or f"worker-install exited with status {result.exit_code}."
+        elif not finished and code is not None and code != 0:
+            error = f"worker-upgrade exited with status {code} without writing a result."
+        elif self._launched_at is not None and self._clock() - self._launched_at >= self._timeout:
+            if not finished and self._running(self._process):
+                # Giving up now would let the worker take jobs that the upgrade's restart would then interrupt.
+                logger.warning("Upgrade to %s is still running; waiting for it.", self.launched_target[:7])
+                self._launched_at = self._clock()
+                return False
+            if finished:
+                error = f"Upgrade to {self.launched_target[:7]} finished without restarting the worker."
+            else:
+                error = f"Upgrade to {self.launched_target[:7]} stopped without writing a result."
+        if error:
+            logger.error("Upgrade to %s failed: %s", self.launched_target[:7], error)
+            self._clear_launched()
+            self.pending_error = error
+            return True
+        return False
+
+    def _clear_launched(self) -> None:
+        self.launched_target = None
+        self._launched_at = None
+        self._process = None
+
+
 def work(
     controller: Controller,
     store: Store,
@@ -168,21 +285,32 @@ def work(
     migrated: Path | None = None,
     check: Callable[[WorkerSettings], str | None] = check_settings,
     state: _SettingsState | None = None,
+    upgrade_state: _UpgradeState | None = None,
+    launch_upgrade: Callable[[str, Path], subprocess.Popen[bytes] | None] = upgrade.start_upgrade,
 ) -> None:
     """Run jobs according to the controller's settings until stop is requested and they've all stopped."""
     timing = settings.timing
     threads = _Threads()
     live = state if state is not None else _SettingsState(store, migrated, check=check)
+    upg = upgrade_state if upgrade_state is not None else _UpgradeState(None, None)
     for left in store.jobs():
         logger.info("Job %s: finishing what the worker left when it last stopped.", left.id)
         threads.start(f"job {left.id}", Runner(controller, store, settings, stop, left).resume)
     backoff = Backoff(timing)
     while not stop.requested:
+        if upg.tick(threads.count(), launch_upgrade):
+            backoff.succeeded()
         if backoff.is_due():
-            if live.current is None or live.error or threads.count() >= live.current.max_jobs:
-                _heartbeat(controller, live, settings, threads, backoff)
+            if (
+                upg.is_upgrading
+                or upg.pending_error
+                or live.current is None
+                or live.error
+                or threads.count() >= live.current.max_jobs
+            ):
+                _heartbeat(controller, live, upg, settings, threads, backoff)
             else:
-                _claim(controller, store, settings, stop, threads, backoff, live)
+                _claim(controller, store, settings, stop, threads, backoff, live, upg)
         else:
             time.sleep(timing.step)
     logger.info("Stopping.")
@@ -193,13 +321,18 @@ def work(
 def _heartbeat(
     controller: Controller,
     state: _SettingsState,
+    upg: _UpgradeState,
     settings: Settings,
     threads: _Threads,
     backoff: Backoff,
 ) -> None:
-    """Report settings errors and pick up updated settings while idle, refused, or at capacity."""
+    """Report settings or upgrade status and pick up updated settings while idle, refused, upgrading, or at capacity."""
     try:
-        reply = controller.heartbeat(settings_error=state.error, initial_settings=state.pending_initial)
+        reply = controller.heartbeat(
+            settings_error=state.error,
+            initial_settings=state.pending_initial,
+            upgrade_error=upg.pending_error,
+        )
     except RefusedError as e:
         logger.error("The controller refused a heartbeat: %s", e)
         backoff.failed()
@@ -209,7 +342,18 @@ def _heartbeat(
         backoff.failed()
         return
     newly_refused = state.apply(reply.settings)
-    if newly_refused or (state.current is not None and not state.error and threads.count() < state.current.max_jobs):
+    new_upgrade_error = upg.apply(reply.upgrade_target)
+    if (
+        newly_refused
+        or new_upgrade_error
+        or (
+            not upg.is_upgrading
+            and not upg.pending_error
+            and state.current is not None
+            and not state.error
+            and threads.count() < state.current.max_jobs
+        )
+    ):
         backoff.succeeded()
     else:
         backoff.succeeded(settings.timing.claim)
@@ -223,12 +367,18 @@ def _claim(
     threads: _Threads,
     backoff: Backoff,
     state: _SettingsState,
+    upg: _UpgradeState,
 ) -> None:
     """Claim a job and start it, if there is one."""
     assert state.current is not None
     lease = store.next_lease()
     try:
-        reply = controller.claim(lease, settings_error="", initial_settings=state.pending_initial)
+        reply = controller.claim(
+            lease,
+            settings_error="",
+            initial_settings=state.pending_initial,
+            upgrade_error=upg.pending_error,
+        )
     except RefusedError as e:
         logger.error("The controller refused a claim: %s", e)
         store.drop_lease()
@@ -240,9 +390,10 @@ def _claim(
         return
     previous_isolate = state.current.isolate
     newly_refused = state.apply(reply.settings)
+    new_upgrade_error = upg.apply(reply.upgrade_target)
     job = reply.job
     if job is None:
-        backoff.succeeded(0.0 if newly_refused else settings.timing.claim)
+        backoff.succeeded(0.0 if (newly_refused or new_upgrade_error) else settings.timing.claim)
         return
     backoff.succeeded()
     job_id = int(job["id"])
@@ -356,8 +507,9 @@ def main(argv: list[str]) -> int:
     version: WorkerVersion = {}
     # Only an installed worker has settings that worker-install moved out of its worker.env.
     migrated: Path | None = None
-    if sha := install.own_release(install.Paths(), Path(__file__)):
-        version["sha"] = sha
+    own_sha = install.own_release(install.Paths(), Path(__file__))
+    if own_sha:
+        version["sha"] = own_sha
         migrated = install.Paths().migrated_settings_file
     if bundled := cache.bundled_version():
         version["repoutils_version"] = bundled
@@ -370,8 +522,13 @@ def main(argv: list[str]) -> int:
     try:
         initial = _read_migrated_settings(migrated) if migrated is not None else None
         state = _SettingsState(store, migrated, initial=initial)
+        upg = _UpgradeState(own_sha, args.directory)
         try:
-            reply = controller.heartbeat(settings_error=state.error, initial_settings=state.pending_initial)
+            reply = controller.heartbeat(
+                settings_error=state.error,
+                initial_settings=state.pending_initial,
+                upgrade_error=upg.pending_error,
+            )
         except (TokenError, RefusedError) as e:
             logger.error("%s", e)
             return 1
@@ -380,6 +537,7 @@ def main(argv: list[str]) -> int:
         else:
             logger.info("Connected to %s as %s.", args.controller, reply.name)
             state.apply(reply.settings)
+            upg.apply(reply.upgrade_target)
         stop = Stop()
         # A handler here also undoes an ignored SIGINT, as a shell's background job inherits.
         # Otherwise repoutils would inherit that too, and there'd be no way to stop it cleanly.
@@ -390,7 +548,7 @@ def main(argv: list[str]) -> int:
             DEFAULT_WORKER_ISOLATE,
             repoutils_cache=cache,
         )
-        work(controller, store, settings, stop, state=state)
+        work(controller, store, settings, stop, state=state, upgrade_state=upg)
     finally:
         store.close()
     return 0

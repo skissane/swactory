@@ -504,3 +504,82 @@ def test_worker_versions(admin_client: Client) -> None:
         assert "Out of date" not in page(admin_client, "/workers/")
     with override_settings(SWACTORY_IMAGE="", SWACTORY_COMMIT_ID=""):
         assert not worker.is_out_of_date
+
+
+def test_worker_upgrade_views(client: Client, admin_client: Client, user: User) -> None:
+    running = "b" * 40
+    old = "a" * 40
+    outdated = Worker.objects.create(name="old-box", sha=old, upgrade_error="<script>alert(1)</script>")
+    current = Worker.objects.create(name="new-box", sha=running)
+    unknown = Worker.objects.create(name="mystery")
+
+    with override_settings(SWACTORY_IMAGE=f"image:sha-{running}"):
+        # Regular users see no upgrade buttons and get 403 on POST.
+        user_html = page(client, "/workers/")
+        assert "Upgrade all" not in user_html
+        assert 'aria-label="Upgrade old-box"' not in user_html
+        assert "&lt;script&gt;alert(1)&lt;/script&gt;" in user_html
+        assert "<script>alert(1)</script>" not in user_html
+        assert client.post(f"/workers/{outdated.pk}/upgrade/").status_code == 403
+        assert client.post("/workers/upgrade/").status_code == 403
+
+        # Staff see Upgrade for out-of-date workers and Upgrade all.
+        staff_html = page(admin_client, "/workers/")
+        assert "Upgrade all" in staff_html
+        assert 'aria-label="Upgrade old-box"' in staff_html
+        assert 'aria-label="Upgrade new-box"' not in staff_html
+        assert 'aria-label="Upgrade mystery"' not in staff_html
+
+        # Staff POST for one worker sets target, clears error, and redirects.
+        resp = admin_client.post(f"/workers/{outdated.pk}/upgrade/")
+        assert (resp.status_code, resp.headers["Location"]) == (302, "/workers/")
+        outdated.refresh_from_db()
+        assert outdated.upgrade_target_sha == running
+        assert outdated.upgrade_requested_at is not None
+        assert outdated.upgrade_error == ""
+
+        # Pending state shows Upgrading and Cancel, and hides Upgrade / Upgrade all.
+        pending_html = page(admin_client, "/workers/")
+        assert "Upgrading" in pending_html
+        assert 'aria-label="Upgrade old-box"' not in pending_html
+        assert 'aria-label="Cancel the upgrade of old-box"' in pending_html
+        assert "Upgrade all" not in pending_html
+        assert 'aria-label="Cancel the upgrade of old-box"' not in page(client, "/workers/")
+
+        # Cancel is staff-only, and withdraws the request so that Upgrade is offered again.
+        assert client.post(f"/workers/{outdated.pk}/upgrade/cancel/").status_code == 403
+        resp = admin_client.post(f"/workers/{outdated.pk}/upgrade/cancel/")
+        assert (resp.status_code, resp.headers["Location"]) == (302, "/workers/")
+        cancelled = Worker.objects.get(pk=outdated.pk)
+        assert (cancelled.upgrade_target_sha, cancelled.upgrade_requested_at) == ("", None)
+        assert 'aria-label="Upgrade old-box"' in page(admin_client, "/workers/")
+        assert admin_client.post(f"/workers/{outdated.pk}/upgrade/").status_code == 302
+
+        # Up-to-date and unknown-SHA workers are untouched by single POST.
+        assert admin_client.post(f"/workers/{current.pk}/upgrade/").status_code == 302
+        assert admin_client.post(f"/workers/{unknown.pk}/upgrade/").status_code == 302
+        current.refresh_from_db()
+        unknown.refresh_from_db()
+        assert current.upgrade_target_sha == ""
+        assert unknown.upgrade_target_sha == ""
+
+        # Upgrade all updates every out-of-date worker not already pending for running.
+        second_old = Worker.objects.create(name="old-box-2", sha="c" * 40, upgrade_error="old error")
+        resp = admin_client.post("/workers/upgrade/")
+        assert (resp.status_code, resp.headers["Location"]) == (302, "/workers/")
+        second_old.refresh_from_db()
+        current.refresh_from_db()
+        unknown.refresh_from_db()
+        assert second_old.upgrade_target_sha == running
+        assert second_old.upgrade_error == ""
+        assert current.upgrade_target_sha == ""
+        assert unknown.upgrade_target_sha == ""
+
+    # Abbreviated running_sha hides upgrade buttons and makes POST a no-op.
+    third_old = Worker.objects.create(name="old-box-3", sha="d" * 40)
+    with override_settings(SWACTORY_IMAGE="image:sha-bbbbbbb", SWACTORY_COMMIT_ID=""):
+        assert "Upgrade all" not in page(admin_client, "/workers/")
+        assert admin_client.post(f"/workers/{third_old.pk}/upgrade/").status_code == 302
+        assert admin_client.post("/workers/upgrade/").status_code == 302
+        third_old.refresh_from_db()
+        assert third_old.upgrade_target_sha == ""

@@ -114,6 +114,11 @@ def test_records(reader: Client, user: User) -> None:
         requested_by=None,
     )
     assert jobs.claim(worker, "l" * 32) == job
+    Worker.objects.filter(pk=worker.pk).update(
+        upgrade_target_sha="b" * 40,
+        upgrade_requested_at=TIME,
+        upgrade_error="secret upgrade diagnostic",
+    )
     for sequence in (1, 0):
         LogLine.objects.create(job=job, sequence=sequence, time=TIME, text=f"line {sequence}")
     UpdateCheck.objects.create(pk=1, checked_at=TIME, running_sha="a" * 40, error="a secret diagnostic")
@@ -124,6 +129,9 @@ def test_records(reader: Client, user: User) -> None:
     assert item["version_reported_at"]
     assert (item["max_jobs"], item["isolate"], item["settings_error"]) == (3, False, "none")
     assert item["settings_updated_at"]
+    assert item["upgrade_target_sha"] == "b" * 40
+    assert item["upgrade_requested_at"]
+    assert "upgrade_error" not in item
     assert (item["name"], item["is_connected"]) == ("taba246", True)
     portfolio = Portfolio.objects.get()
     check(reader, "portfolios", portfolio.pk, name="Mine")
@@ -146,5 +154,11 @@ def test_records(reader: Client, user: User) -> None:
     # None of the fields the registry leaves out get through.
     for resource in RESOURCES:
         content = reader.get(f"/api/v1/{resource}").content
-        for secret in (b"secret.access", b"a secret diagnostic", b"l" * 32, b'"simon"'):
+        for secret in (
+            b"secret.access",
+            b"a secret diagnostic",
+            b"secret upgrade diagnostic",
+            b"l" * 32,
+            b'"simon"',
+        ):
             assert secret not in content

@@ -114,6 +114,9 @@ class WorkerAdmin(admin.ModelAdmin[Worker]):
         "version_reported_at",
         "settings_error",
         "settings_updated_at",
+        "upgrade_target_sha",
+        "upgrade_requested_at",
+        "upgrade_error",
     )
     actions = ("issue_token", "revoke_tokens")
 

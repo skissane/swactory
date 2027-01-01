@@ -1,14 +1,20 @@
 {% extends "core/base.html" %}
 {% block title %}Workers - swactory{% endblock title %}
 {% block content %}
-    <div class="title">
-        <h1>Workers</h1>
-    </div>
     <div id="workers"
          hx-get="{% url 'workers' %}"
          hx-trigger="every 5s"
          hx-select="#workers"
          hx-swap="outerHTML">
+        <div class="title">
+            <h1>Workers</h1>
+            {% if user.is_staff and can_upgrade_any %}
+                <form method="post" action="{% url 'upgrade_all_workers' %}">
+                    {% csrf_token %}
+                    <button type="submit" class="primary">Upgrade all</button>
+                </form>
+            {% endif %}
+        </div>
         {% if workers %}
             <div class="table">
                 <table>
@@ -52,7 +58,36 @@
                                         </div>
                                     {% endif %}
                                 </td>
-                                <td>{% include "core/_worker_commit.html" %}</td>
+                                <td>
+                                    <div>
+                                        {% include "core/_worker_commit.html" %}
+                                        {% if user.is_staff and worker.can_upgrade %}
+                                            <form method="post"
+                                                  action="{% url 'upgrade_worker' worker.pk %}"
+                                                  class="inline-form">
+                                                {% csrf_token %}
+                                                <button type="submit"
+                                                        class="section-button"
+                                                        aria-label="Upgrade {{ worker }}">Upgrade</button>
+                                            </form>
+                                        {% elif user.is_staff and worker.is_upgrade_pending %}
+                                            <form method="post"
+                                                  action="{% url 'cancel_worker_upgrade' worker.pk %}"
+                                                  class="inline-form">
+                                                {% csrf_token %}
+                                                <button type="submit"
+                                                        class="section-button"
+                                                        aria-label="Cancel the upgrade of {{ worker }}">Cancel</button>
+                                            </form>
+                                        {% endif %}
+                                    </div>
+                                    {% if worker.upgrade_error %}
+                                        <div class="repo-error" role="alert">
+                                            <span class="badge badge-warn">Upgrade failed</span>
+                                            {{ worker.upgrade_error }}
+                                        </div>
+                                    {% endif %}
+                                </td>
                                 <td>{{ worker.repoutils_version|default:"unknown" }}</td>
                                 <td>
                                     {% if worker.last_seen_at %}
