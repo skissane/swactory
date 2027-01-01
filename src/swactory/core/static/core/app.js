@@ -84,6 +84,14 @@
     row.querySelector(".item-pages")?.replaceChildren(message);
   });
 
+  // A list that was cleared while its request was out, as when another count was clicked, no longer wants its answer.
+  document.addEventListener("htmx:beforeSwap", (event) => {
+    const source = event.detail.requestConfig?.elt;
+    if (source instanceof Element && !source.isConnected) {
+      event.detail.shouldSwap = false;
+    }
+  });
+
   const source = document.getElementById("id_repoutils_source");
   const ref = document.getElementById("id_repoutils_ref");
   if (source && ref && ref.parentElement) {

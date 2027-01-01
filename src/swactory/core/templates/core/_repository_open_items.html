@@ -9,7 +9,14 @@
             hx-post="{{ request.path }}"
             hx-vals='{"show": "{{ show }}"}'
             hx-target="closest .item-pages">Reload items</button>
-    {% if cache.refreshing_since %}<span role="status">Refresh in progress…</span>{% endif %}
+    {% if cache.refreshing_since %}
+        {# Another request is fetching, so load again until it has finished, or this stays here. #}
+        <span role="status"
+              hx-post="{{ request.path }}"
+              hx-vals='{"show": "{{ show }}"}'
+              hx-trigger="load delay:2s"
+              hx-target="closest .item-pages">Refresh in progress…</span>
+    {% endif %}
 {% endif %}
 {% for section in sections %}
     <section>

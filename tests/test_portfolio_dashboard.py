@@ -434,6 +434,13 @@ def test_open_items_fragment(admin_client: Client, monkeypatch: pytest.MonkeyPat
     assert "&lt;limited&gt;" in failed and "#4 &lt;script&gt;" in failed and "Load more open issues" in failed
     assert "Reload items" not in failed
 
+    # While another request fetches, the list loads again by itself until that ends.
+    RepositoryOpenItems.objects.update(refreshing_since=timezone.now())
+    busy = admin_client.post(url, {"show": "issues"}).content.decode()
+    assert "Refresh in progress…" in busy
+    poll = f'hx-post="{url}"\n              hx-vals=\'{{"show": "issues"}}\'\n              hx-trigger="load delay:2s"'
+    assert poll in busy
+
 
 def test_shared_empty_items_and_stale_warning(
     admin_client: Client, monkeypatch: pytest.MonkeyPatch, settings: Settings
