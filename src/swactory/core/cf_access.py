@@ -36,7 +36,6 @@ HEADER_NAME = "Cf-Access-Jwt-Assertion"
 # Where Cloudflare Access ends its own session, so that the next request doesn't log the person in again.
 LOGOUT_URL = "/cdn-cgi/access/logout"
 WORKER_API_PATH = "/api/worker/"
-REST_API_PATH = "/api/v1/"
 JWKS_TIMEOUT = 5
 JWKS_CACHE_LIFESPAN = 3600
 ALLOWED_ALGORITHMS = ["RS256"]
