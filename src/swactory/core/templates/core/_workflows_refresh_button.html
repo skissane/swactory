@@ -1,0 +1,6 @@
+<button type="button"
+        class="section-button"
+        hx-post="{{ request.path }}"
+        hx-vals='{"refresh": "1"}'
+        hx-target="closest .item-pages"
+        hx-disabled-elt="this">Refresh</button>

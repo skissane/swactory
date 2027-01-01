@@ -102,8 +102,10 @@ def repository_open_items(request: HttpRequest, portfolio_id: int, repository_id
 
 @require_POST
 def repository_workflows(request: HttpRequest, portfolio_id: int, repository_id: int) -> HttpResponse:
-    """Lazily load and render a repository's scheduled and dispatchable workflows."""
+    """Lazily load and render a repository's workflows, fetching them again when refresh=1."""
     repository = get_object_or_404(PortfolioRepository, portfolio_id=portfolio_id, pk=repository_id)
+    if request.POST.get("refresh") == "1":
+        workflows.invalidate(repository.name)
     snapshot = RepositorySnapshot.objects.filter(repository=repository.name.strip().lower()).first()
     cache = workflows.load(repository.name, snapshot)
     entries = (

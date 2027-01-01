@@ -751,3 +751,36 @@ def test_odd_answers_and_definitions(monkeypatch: pytest.MonkeyPatch, settings: 
     cache = workflows.load("owner/repo", snapshot)
     assert cache.workflows_meta == {}
     assert cache.runs["deploy.yml"]["latest"] is None
+
+
+def test_refresh_button_fetches_runs_again_within_the_cache_time(
+    admin_client: Client, monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    settings.SWACTORY_GITHUB_TOKEN = "ghp_test"
+    portfolio = Portfolio.objects.create(name="Shop")
+    repo = PortfolioRepository.objects.create(portfolio=portfolio, name="Owner/Repo")
+    _make_snapshot()
+    RepositoryWorkflows.objects.create(repository="owner/repo", fetched_at=timezone.now())
+    paths: list[str] = []
+
+    def fake_get(path: str, *, etag: str = "") -> github.ConditionalResponse:
+        paths.append(path)
+        return github.ConditionalResponse(not_modified=False, etag="", data={"workflows": [], "workflow_runs": []})
+
+    monkeypatch.setattr(github, "get_conditional", fake_get)
+    url = reverse("repository_workflows", args=[portfolio.pk, repo.pk])
+    html = admin_client.post(url).content.decode()
+    assert paths == []
+    assert """hx-vals='{"refresh": "1"}'""" in html
+
+    admin_client.post(url, {"refresh": "1"})
+    assert any("/runs" in path for path in paths)
+
+
+def test_refresh_button_shows_before_the_first_load_succeeds(admin_client: Client) -> None:
+    portfolio = Portfolio.objects.create(name="Shop")
+    repo = PortfolioRepository.objects.create(portfolio=portfolio, name="owner/repo")
+    RepositoryWorkflows.objects.create(repository="owner/repo", error="rate limited", attempted_at=timezone.now())
+    html = admin_client.post(reverse("repository_workflows", args=[portfolio.pk, repo.pk])).content.decode()
+    assert "rate limited" in html
+    assert """hx-vals='{"refresh": "1"}'""" in html

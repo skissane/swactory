@@ -210,6 +210,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .open-items { white-space: normal; }
 .open-items h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: .6rem; margin: 0 0 .25rem; font-size: 1rem; }
 .section-link { font-size: .85rem; font-weight: 400; }
+.section-button { margin-left: .4rem; padding: .15rem .6rem; font-size: .85rem; font-weight: 400; }
 .item-pages { width: min(100%, calc(100vw - 5rem)); overflow-wrap: anywhere; }
 .open-item { display: flex; align-items: center; justify-content: space-between; gap: .6rem; flex-wrap: wrap; padding: .6rem 0; border-top: 1px solid var(--line); }
 .open-item > div:first-child { flex: 1 1 22rem; min-width: 0; }
