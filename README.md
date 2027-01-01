@@ -60,6 +60,11 @@ A job's page follows its log while it runs, and can cancel it.
 Every page needs a login, except the login page itself and `/healthz/`.
 Behind Cloudflare Access, it can log people in automatically, as [the deployment guide](docs/deployment.md#cloudflare-tunnel-and-access) describes.
 
+A read-only REST API under `/api/v1/` shows the workers, portfolios, jobs and their logs, and upgrades, but no credentials.
+Its lists come as `{"count": ..., "items": [...]}`, in a stable order, and take `limit` and `offset`.
+Anyone logged in can read it, and see its docs at `/api/v1/docs`.
+A script or service elsewhere reads it through Cloudflare Access with a service token, as [the deployment guide](docs/deployment.md#the-rest-api-through-access) describes.
+
 A worker calls the API under `/api/worker/` with its own token, which you make in the admin, or with this command:
 
 ```sh

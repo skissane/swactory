@@ -127,3 +127,11 @@ def test_storages_hash_collected_files_only() -> None:
         "CompressedManifestStaticFilesStorage"
     )
     assert settings._storages(None)["staticfiles"]["BACKEND"] == "django.contrib.staticfiles.storage.StaticFilesStorage"
+
+
+def test_client_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SWACTORY_TEST_IDS", " one.access, ,two.access")
+    assert settings._env_client_ids("SWACTORY_TEST_IDS") == {"one.access", "two.access"}
+    monkeypatch.setenv("SWACTORY_TEST_IDS", "one.access,a=b")
+    with pytest.raises(ImproperlyConfigured, match="must be service token client IDs, not 'a=b'"):
+        settings._env_client_ids("SWACTORY_TEST_IDS")

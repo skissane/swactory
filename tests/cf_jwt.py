@@ -11,7 +11,11 @@ TEAM_DOMAIN = "https://example.cloudflareaccess.com"
 AUD = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 # The AUD of the Access application for /api/worker/ alone.
 WORKER_AUD = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+# The AUD of the Access application for /api/v1/ alone.
+API_AUD = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 CLIENT_ID = "0123456789abcdef0123456789abcdef.access"
+# The client ID of a service token that may read the REST API.
+API_CLIENT_ID = "fedcba9876543210fedcba9876543210.access"
 
 
 def make_rsa_key() -> rsa.RSAPrivateKey:

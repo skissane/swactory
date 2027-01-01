@@ -120,11 +120,16 @@ PUBLIC_HOSTS_KEY = "SWACTORY_PUBLIC_HOSTS"
 CF_ACCESS_TEAM_KEY = "SWACTORY_CF_ACCESS_TEAM_DOMAIN"
 CF_ACCESS_AUD_KEY = "SWACTORY_CF_ACCESS_AUD"
 CF_WORKER_AUD_KEY = "SWACTORY_CF_WORKER_AUD"
+CF_API_AUD_KEY = "SWACTORY_CF_API_AUD"
+CF_API_CLIENTS_KEY = "SWACTORY_CF_API_CLIENT_IDS"
 ADMIN_EMAIL_KEY = "SWACTORY_ADMIN_EMAIL"
 GITHUB_TOKEN_KEY = "SWACTORY_GITHUB_TOKEN"
 GITHUB_CLIENT_ID_KEY = "SWACTORY_GITHUB_CLIENT_ID"
 # Kept out of what --dry-run prints. A client ID isn't a secret, but its owner may not want it shared.
 PRIVATE_KEYS = (GITHUB_TOKEN_KEY, GITHUB_CLIENT_ID_KEY)
+
+# A Cloudflare Access service token's client ID, as settings.py accepts it.
+CLIENT_ID = re.compile(r"[A-Za-z0-9._-]+")
 
 # One hostname, as settings.py accepts it.
 HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
@@ -170,6 +175,8 @@ def render_env_file(values: Mapping[str, str]) -> str:
         CF_ACCESS_TEAM_KEY,
         CF_ACCESS_AUD_KEY,
         CF_WORKER_AUD_KEY,
+        CF_API_AUD_KEY,
+        CF_API_CLIENTS_KEY,
         ADMIN_EMAIL_KEY,
         GITHUB_TOKEN_KEY,
         GITHUB_CLIENT_ID_KEY,
@@ -551,6 +558,20 @@ def parse_cf_worker_aud(text: str) -> str:
     return parse_aud("--cf-worker-aud", text)
 
 
+def parse_cf_api_aud(text: str) -> str:
+    """``--cf-api-aud``'s AUD tag: the Access application's for ``/api/v1/`` alone."""
+    return parse_aud("--cf-api-aud", text)
+
+
+def parse_cf_api_client_ids(text: str) -> str:
+    """``--cf-api-client-ids``'s comma-separated service token client IDs."""
+    ids = [value.strip() for value in text.split(",") if value.strip()]
+    for value in ids:
+        if not CLIENT_ID.fullmatch(value):
+            raise InstallError(f"--cf-api-client-ids: {value}: not a client ID")
+    return ",".join(ids)
+
+
 def parse_admin_email(text: str) -> str:
     """``--admin-email``'s email address, checked so that it can't break the env file."""
     value = text.strip()
@@ -588,6 +609,8 @@ def build_env(
     cf_access_team: str | None,
     cf_access_aud: str | None,
     cf_worker_aud: str | None,
+    cf_api_aud: str | None,
+    cf_api_client_ids: str | None,
     admin_email: str | None,
     github_token: str | None,
     github_client_id: str | None,
@@ -628,6 +651,8 @@ def build_env(
         (CF_ACCESS_TEAM_KEY, cf_access_team, parse_cf_access_team),
         (CF_ACCESS_AUD_KEY, cf_access_aud, parse_cf_access_aud),
         (CF_WORKER_AUD_KEY, cf_worker_aud, parse_cf_worker_aud),
+        (CF_API_AUD_KEY, cf_api_aud, parse_cf_api_aud),
+        (CF_API_CLIENTS_KEY, cf_api_client_ids, parse_cf_api_client_ids),
         (ADMIN_EMAIL_KEY, admin_email, parse_admin_email),
         (GITHUB_TOKEN_KEY, github_token, parse_github_token),
         (GITHUB_CLIENT_ID_KEY, github_client_id, parse_github_client_id),
@@ -672,6 +697,22 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         help=(
             "the AUD tag of a Cloudflare Access application for /api/worker/ alone, which lets workers call with"
             " their service tokens alone, kept until given again ('' for none)"
+        ),
+    )
+    parser.add_argument(
+        "--cf-api-aud",
+        metavar="AUD",
+        help=(
+            "the AUD tag of a Cloudflare Access application for /api/v1/ alone, whose service tokens may read the"
+            " REST API, kept until given again ('' for none)"
+        ),
+    )
+    parser.add_argument(
+        "--cf-api-client-ids",
+        metavar="IDS",
+        help=(
+            "comma-separated client IDs of the service tokens that may read the REST API through that application,"
+            " kept until given again ('' for none)"
         ),
     )
     parser.add_argument(
@@ -785,6 +826,8 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         cf_access_team=args.cf_access_team,
         cf_access_aud=args.cf_access_aud,
         cf_worker_aud=args.cf_worker_aud,
+        cf_api_aud=args.cf_api_aud,
+        cf_api_client_ids=args.cf_api_client_ids,
         admin_email=args.admin_email,
         github_token=args.github_token,
         github_client_id=args.github_client_id,

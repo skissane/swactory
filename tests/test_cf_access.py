@@ -11,9 +11,19 @@ from django.contrib.auth.models import User
 from django.test import Client
 from pytest_django.fixtures import Settings
 
-from swactory.core import cf_access
+from swactory.core import cf_access, worker_tokens
 from swactory.core.models import Worker
-from tests.cf_jwt import AUD, CLIENT_ID, TEAM_DOMAIN, WORKER_AUD, make_rsa_key, public_jwk, sign_jwt
+from tests.cf_jwt import (
+    API_AUD,
+    API_CLIENT_ID,
+    AUD,
+    CLIENT_ID,
+    TEAM_DOMAIN,
+    WORKER_AUD,
+    make_rsa_key,
+    public_jwk,
+    sign_jwt,
+)
 
 BACKEND = "swactory.core.cf_access.CloudflareAccessBackend"
 
@@ -279,3 +289,91 @@ def test_service_tokens_are_off_without_the_workers_aud(
     settings.SWACTORY_CF_WORKER_AUD = ""
     assert heartbeat(service_token_jwt(keys[0]))[1] == 401
     assert jwks["fetches"] == 0
+
+
+@pytest.fixture
+def api_client_ids(settings: Settings) -> None:
+    """Let the REST API's service token read it."""
+    settings.SWACTORY_CF_API_AUD = API_AUD
+    settings.SWACTORY_CF_API_CLIENT_IDS = frozenset({API_CLIENT_ID})
+
+
+def api_jwt(key: rsa.RSAPrivateKey, **claims: Any) -> dict[str, str]:
+    """The header that Access adds to a request that it let through with the REST API's service token."""
+    return {
+        cf_access.HEADER_NAME: sign_jwt(key, **{"email": None, "common_name": API_CLIENT_ID, "aud": API_AUD, **claims})
+    }
+
+
+@pytest.mark.usefixtures("db", "enabled", "api_client_ids")
+def test_a_service_token_reads_the_rest_api(keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey]) -> None:
+    Worker.objects.create(name="taba246")
+    client = Client(enforce_csrf_checks=True)
+    response = client.get("/api/v1/workers", headers=api_jwt(keys[0]))
+    assert response.status_code == 200
+    assert [item["name"] for item in response.json()["items"]] == ["taba246"]
+    assert "_auth_user_id" not in client.session
+    # It only reads.
+    response = client.post("/api/v1/workers", "{}", content_type="application/json", headers=api_jwt(keys[0]))
+    assert response.status_code == 405
+    # The docs are for people, who log in.
+    assert client.get("/api/v1/docs", headers=api_jwt(keys[0])).status_code == 302
+
+
+@pytest.mark.usefixtures("enabled", "api_client_ids", "worker")
+@pytest.mark.parametrize(
+    ("claims", "logged"),
+    [
+        # A worker's service token, or a person's login, comes with a token for another application.
+        ({"aud": WORKER_AUD, "common_name": CLIENT_ID}, "Audience doesn't match"),
+        # Without a user to log in, a person's login has no service token's client ID.
+        ({"aud": AUD, "email": "simon@example.com", "common_name": None}, 'missing the "common_name" claim'),
+        ({"common_name": CLIENT_ID}, "untrusted service token for the REST API"),
+    ],
+)
+def test_a_token_that_isnt_an_api_clients(
+    keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey],
+    caplog: pytest.LogCaptureFixture,
+    claims: dict[str, Any],
+    logged: str,
+) -> None:
+    with caplog.at_level(logging.INFO):
+        assert Client().get("/api/v1/workers", headers=api_jwt(keys[0], **claims)).status_code == 401
+    assert logged in caplog.text
+
+
+@pytest.mark.usefixtures("db", "enabled", "api_client_ids")
+def test_an_api_client_cant_call_the_workers_api(
+    settings: Settings, keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey]
+) -> None:
+    # Even when a worker had the API client's client ID, and the workers' API took service tokens.
+    settings.SWACTORY_CF_WORKER_AUD = WORKER_AUD
+    Worker.objects.create(name="taba246", cf_access_client_id=API_CLIENT_ID)
+    assert heartbeat(api_jwt(keys[0]))[1] == 401
+
+
+@pytest.mark.usefixtures("enabled", "api_client_ids")
+def test_a_workers_tokens_cant_read_the_rest_api(
+    worker: Worker, keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey]
+) -> None:
+    bearer = {"Authorization": f"Bearer {worker_tokens.issue(worker)}"}
+    assert Client().get("/api/v1/workers", headers=bearer).status_code == 401
+    # Nor does a bearer token get in beside the API's own service token.
+    assert Client().get("/api/v1/workers", headers={**api_jwt(keys[0]), **bearer}).status_code == 401
+
+
+@pytest.mark.usefixtures("db", "enabled")
+@pytest.mark.parametrize(("aud", "client_ids"), [("", frozenset({API_CLIENT_ID})), (API_AUD, frozenset())])
+def test_the_rest_apis_service_tokens_are_off_unless_configured(
+    settings: Settings,
+    keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey],
+    jwks: dict[str, Any],
+    aud: str,
+    client_ids: frozenset[str],
+) -> None:
+    settings.SWACTORY_CF_API_AUD = aud
+    settings.SWACTORY_CF_API_CLIENT_IDS = client_ids
+    headers = api_jwt(keys[0])
+    assert cf_access.verify_api_token(headers[cf_access.HEADER_NAME]) is None
+    assert jwks["fetches"] == 0
+    assert Client().get("/api/v1/workers", headers=headers).status_code == 401

@@ -12,6 +12,10 @@ When ``SWACTORY_CF_WORKER_AUD`` is set too, to the AUD of an Access application
 for ``/api/worker/`` alone, a worker may call that API with its service token
 alone: `verify_service_token` gives the token's client ID, which names the
 worker (see `swactory.core.worker_api`).
+
+Likewise, when ``SWACTORY_CF_API_AUD`` and ``SWACTORY_CF_API_CLIENT_IDS`` are
+set, the REST API under ``/api/v1/`` lets in the service tokens with those
+client IDs, to read it (see `swactory.api.v1`).
 """
 
 import logging
@@ -113,6 +117,31 @@ def verify_service_token(token: str) -> str | None:
     if not worker_login_is_enabled():
         return None
     return _decode(token, aud=settings.SWACTORY_CF_WORKER_AUD, identity="common_name")
+
+
+def api_login_is_enabled() -> bool:
+    """Whether service tokens may read the REST API: the team domain, the API's AUD and its client IDs are set."""
+    return bool(
+        settings.SWACTORY_CF_ACCESS_TEAM_DOMAIN and settings.SWACTORY_CF_API_AUD and settings.SWACTORY_CF_API_CLIENT_IDS
+    )
+
+
+def verify_api_token(token: str) -> str | None:
+    """The client ID of the trusted service token that a valid token for the REST API is for, or None.
+
+    Only the Access application for ``/api/v1/`` issues tokens for its AUD, so
+    neither a worker's token nor a person's gets in, and of its tokens, only
+    those of the client IDs in ``SWACTORY_CF_API_CLIENT_IDS`` do.
+    """
+    if not api_login_is_enabled():
+        return None
+    client_id = _decode(token, aud=settings.SWACTORY_CF_API_AUD, identity="common_name")
+    if client_id is None:
+        return None
+    if client_id not in settings.SWACTORY_CF_API_CLIENT_IDS:
+        logger.info("cf-access: untrusted service token for the REST API")
+        return None
+    return client_id
 
 
 class CloudflareAccessBackend(BaseBackend):

@@ -41,7 +41,7 @@
                            {% if name == "portfolios" or name == "portfolio_dashboard" or name == "edit_portfolio" or name == "new_portfolio" or name == "dashboard_settings" %}aria-current="page"{% endif %}>Portfolios</a>
                         <a href="{% url 'workers' %}"
                            {% if name == "workers" %}aria-current="page"{% endif %}>Workers</a>
-                        <a href="{% url 'api-1.0.0:openapi-view' %}">API</a>
+                        <a href="{% url 'api-v1:openapi-view' %}">API</a>
                         {% if user.is_staff %}
                             <a href="{% url 'github_token' %}"
                                {% if name == "github_token" %}aria-current="page"{% endif %}>GitHub</a>

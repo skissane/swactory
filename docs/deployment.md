@@ -42,6 +42,7 @@ These options change a setting, and a later run keeps it until you give the opti
 - `--public-hosts=HOSTS` names the hosts that [an HTTPS proxy](#https) serves it at.
 - `--cf-access-team=DOMAIN` and `--cf-access-aud=AUD` log people in [through Cloudflare Access](#cloudflare-tunnel-and-access), and `--admin-email=EMAIL` gives the `admin` user the address that it logs in with.
   `--cf-worker-aud=AUD` lets workers call with their service tokens alone.
+  `--cf-api-aud=AUD` and `--cf-api-client-ids=IDS` let service tokens [read the REST API](#the-rest-api-through-access).
 
 To change the port, edit `SWACTORY_WEB_PORT` in the settings and run `sudo systemctl restart swactory`.
 
@@ -154,6 +155,35 @@ Either way, a service token's client secret, like the worker's token, is kept fr
 A Bypass policy for `/api/worker/` would open that path to the internet, with only workers' tokens to protect it.
 Access sends no token for a bypassed request either, so a tunnel that checks them refuses it.
 A worker that doesn't go through Cloudflare, such as one on the controller's own machine that uses `http://127.0.0.1:8387`, needs its own token instead.
+
+### The REST API through Access
+
+A script or service that runs elsewhere can read the REST API under `/api/v1/` through Access with a service token of its own, as netrecon's API clients do ([skissane/netrecon#303](https://github.com/skissane/netrecon/issues/303)):
+
+1. Give `/api/v1/` an Access application of its own, such as for `swactory.example.com/api/v1`, with a Service Auth policy that includes the client's service token.
+   Like the workers' application, it keeps that token to its own path, and its own AUD keeps the tokens of other applications out of the API.
+   If netrecon publishes swactory, give that path its own token name under **Service tokens**, as for the workers.
+   To read the API's docs at `/api/v1/docs` through Access too, add a policy that allows you.
+2. Tell the controller the application's AUD tag and the client IDs of the service tokens that may read the API, comma-separated:
+
+   ```sh
+   sudo /opt/swactory/current/install/install.py --cf-api-aud=API_AUD --cf-api-client-ids=0123456789abcdef.access
+   ```
+
+3. Have the client send the service token with each request:
+
+   ```sh
+   curl -H "CF-Access-Client-Id: $CLIENT_ID" -H "CF-Access-Client-Secret: $CLIENT_SECRET" \
+       https://swactory.example.com/api/v1/jobs?status=running
+   ```
+
+Access lets the request through with a signed JWT that names the token's client ID.
+The controller checks that JWT against the team's keys and the API's AUD, and lets it read only when the client ID is one of those it was given.
+A service token may only read, whatever it calls.
+A worker's service token can't read the API, as its JWT is for the workers' application, and an API client's service token can't call the workers' API.
+A request with an `Authorization` header, such as a worker's token, gets in only with a login.
+To cut a client off, revoke its service token in Cloudflare, or leave its client ID out when you run `install.py` again.
+If the API refuses a service token, the controller's log has a line that starts with `cf-access:` and says why.
 
 ## GitHub
 
