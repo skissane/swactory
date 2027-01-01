@@ -416,6 +416,15 @@ def test_a_worker_too_old_to_upgrade_itself_keeps_claiming(worker: Worker, post:
     cl = post("claim", {"lease": LEASE, "sha": "a" * 40})
     assert cl.status_code == 200
     assert json.loads(cl.content)["job"]["id"] == job.pk
+    assert not Worker.objects.get(pk=worker.pk).self_upgrades
+
+
+def test_a_worker_says_whether_it_upgrades_itself(worker: Worker, post: Post) -> None:
+    assert post("heartbeat", {"sha": "a" * 40, "upgrades": True}).status_code == 200
+    assert Worker.objects.get(pk=worker.pk).self_upgrades
+    # A worker that no longer says so, such as one moved back to an older release, can't.
+    assert post("heartbeat", {"sha": "a" * 40}).status_code == 200
+    assert not Worker.objects.get(pk=worker.pk).self_upgrades
 
 
 def test_upgrade_error_reporting_and_preservation(worker: Worker, post: Post) -> None:

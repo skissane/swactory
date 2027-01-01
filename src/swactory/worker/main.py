@@ -510,6 +510,7 @@ def main(argv: list[str]) -> int:
     own_sha = install.own_release(install.Paths(), Path(__file__))
     if own_sha:
         version["sha"] = own_sha
+        version["upgrades"] = True
         migrated = install.Paths().migrated_settings_file
     if bundled := cache.bundled_version():
         version["repoutils_version"] = bundled

@@ -350,9 +350,11 @@ On Linux it runs in a transient `systemd-run --user --collect` unit, and on macO
 The Workers page shows the worker as upgrading until it reports the new commit.
 If the upgrade fails, the previous release stays current, the worker reports the error from `upgrade.log` in its `--directory` on the Workers page, and it returns to claiming jobs.
 An upgrade that takes longer than ten minutes isn't a failure while it's still running, so the worker keeps waiting for it rather than taking jobs that its restart would interrupt.
-Workers installed before this feature need one manual `worker-install` first so they pick it up.
-They ignore a request to upgrade, and keep taking jobs, so **Cancel** withdraws it, as it does for a worker that's offline.
-**Cancel** doesn't stop an upgrade that the worker has already started.
+A worker says in each report whether it upgrades itself, which only one installed from a release that has this feature does.
+The Workers page marks any other out-of-date worker **Upgrade by hand**, offers no **Upgrade** for it, and refuses one with an error, as it would never act on it.
+**Upgrade all** passes over them.
+Run `worker-install` on each such worker once, and from then on it upgrades from the page.
+**Cancel** withdraws a pending upgrade, such as for a worker that's offline, but doesn't stop one that the worker has already started.
 
 You can also upgrade a worker from the command line, once it has no jobs, as this restarts it:
 

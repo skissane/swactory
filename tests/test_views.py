@@ -509,7 +509,9 @@ def test_worker_versions(admin_client: Client) -> None:
 def test_worker_upgrade_views(client: Client, admin_client: Client, user: User) -> None:
     running = "b" * 40
     old = "a" * 40
-    outdated = Worker.objects.create(name="old-box", sha=old, upgrade_error="<script>alert(1)</script>")
+    outdated = Worker.objects.create(
+        name="old-box", sha=old, upgrade_error="<script>alert(1)</script>", self_upgrades=True
+    )
     current = Worker.objects.create(name="new-box", sha=running)
     unknown = Worker.objects.create(name="mystery")
 
@@ -564,7 +566,9 @@ def test_worker_upgrade_views(client: Client, admin_client: Client, user: User) 
         assert unknown.upgrade_target_sha == ""
 
         # Upgrade all updates every out-of-date worker not already pending for running.
-        second_old = Worker.objects.create(name="old-box-2", sha="c" * 40, upgrade_error="old error")
+        second_old = Worker.objects.create(
+            name="old-box-2", sha="c" * 40, upgrade_error="old error", self_upgrades=True
+        )
         resp = admin_client.post("/workers/upgrade/")
         assert (resp.status_code, resp.headers["Location"]) == (302, "/workers/")
         second_old.refresh_from_db()
@@ -576,10 +580,31 @@ def test_worker_upgrade_views(client: Client, admin_client: Client, user: User) 
         assert unknown.upgrade_target_sha == ""
 
     # Abbreviated running_sha hides upgrade buttons and makes POST a no-op.
-    third_old = Worker.objects.create(name="old-box-3", sha="d" * 40)
+    third_old = Worker.objects.create(name="old-box-3", sha="d" * 40, self_upgrades=True)
     with override_settings(SWACTORY_IMAGE="image:sha-bbbbbbb", SWACTORY_COMMIT_ID=""):
         assert "Upgrade all" not in page(admin_client, "/workers/")
         assert admin_client.post(f"/workers/{third_old.pk}/upgrade/").status_code == 302
         assert admin_client.post("/workers/upgrade/").status_code == 302
         third_old.refresh_from_db()
         assert third_old.upgrade_target_sha == ""
+
+
+def test_a_worker_too_old_to_upgrade_itself(admin_client: Client) -> None:
+    running = "b" * 40
+    too_old = Worker.objects.create(name="ancient", sha="a" * 40)
+    with override_settings(SWACTORY_IMAGE=f"image:sha-{running}"):
+        html = page(admin_client, "/workers/")
+        assert "Upgrade by hand" in html
+        assert 'aria-label="Upgrade ancient"' not in html
+        assert "Upgrade all" not in html
+
+        # Asking anyway is refused with an error, once.
+        resp = admin_client.post(f"/workers/{too_old.pk}/upgrade/", follow=True)
+        assert resp.status_code == 200
+        assert "ancient can&#x27;t upgrade itself" in resp.content.decode()
+        assert "can&#x27;t upgrade itself" not in page(admin_client, "/workers/")
+
+        # Upgrade all passes over it.
+        assert admin_client.post("/workers/upgrade/").status_code == 302
+        too_old.refresh_from_db()
+        assert too_old.upgrade_target_sha == ""

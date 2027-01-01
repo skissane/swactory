@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from swactory.core.models import Job, LogLine, PortfolioRepository, Worker
@@ -110,7 +111,7 @@ def _change(job: Job, status: Job.Status, **fields: Any) -> Job:
     return job
 
 
-def claim(worker: Worker, lease: str, *, upgrades: bool = False) -> Job | None:
+def claim(worker: Worker, lease: str) -> Job | None:
     """Give worker the oldest queued job, if there is one and the worker is enabled.
 
     It passes over a job whose repository has left every portfolio since someone submitted it.
@@ -125,9 +126,7 @@ def claim(worker: Worker, lease: str, *, upgrades: bool = False) -> Job | None:
             if earlier.status not in _ACTIVE:
                 raise LeaseError(f"This lease was for job {earlier.pk}, which is {earlier.status}.")
             return earlier
-        takes = Worker.objects.filter(pk=worker.pk, enabled=True)
-        if upgrades:
-            takes = takes.filter(upgrade_target_sha="")
+        takes = Worker.objects.filter(Q(upgrade_target_sha="") | Q(self_upgrades=False), pk=worker.pk, enabled=True)
         if not takes.exists():
             return None
         allowed = PortfolioRepository.objects.values("name")

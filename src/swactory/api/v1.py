@@ -73,6 +73,7 @@ class WorkerOut(Schema):
     settings_updated_at: datetime | None
     upgrade_target_sha: str
     upgrade_requested_at: datetime | None
+    self_upgrades: bool = Field(description="Whether it upgrades itself when asked to, as workers from before can't.")
     is_connected: bool = Field(description="Whether it called lately, as a worker does every few seconds.")
 
 
