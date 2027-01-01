@@ -122,11 +122,25 @@ def _env_cf_access_aud(name: str) -> str:
     return value
 
 
+_CLIENT_ID = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _env_client_ids(name: str) -> frozenset[str]:
+    ids = _env_list(name)
+    for value in ids:
+        if not _CLIENT_ID.fullmatch(value):
+            raise ImproperlyConfigured(f"{name} must be service token client IDs, not {value!r}.")
+    return frozenset(ids)
+
+
 # Logging in automatically through Cloudflare Access (see swactory.core.cf_access), on only when both are set.
 SWACTORY_CF_ACCESS_TEAM_DOMAIN = _env_cf_access_team_domain("SWACTORY_CF_ACCESS_TEAM_DOMAIN")
 SWACTORY_CF_ACCESS_AUD = _env_cf_access_aud("SWACTORY_CF_ACCESS_AUD")
 # The AUD of the Access application for /api/worker/ alone, whose tokens name a worker's service token.
 SWACTORY_CF_WORKER_AUD = _env_cf_access_aud("SWACTORY_CF_WORKER_AUD")
+# The AUD of the Access application for /api/v1/ alone, and the client IDs of the service tokens it lets read the API.
+SWACTORY_CF_API_AUD = _env_cf_access_aud("SWACTORY_CF_API_AUD")
+SWACTORY_CF_API_CLIENT_IDS = _env_client_ids("SWACTORY_CF_API_CLIENT_IDS")
 
 
 # The UI is published on the host's loopback address only, so it's reached

@@ -367,6 +367,8 @@ def test_build_env_knows_every_key() -> None:
             cf_access_team=None,
             cf_access_aud=None,
             cf_worker_aud=None,
+            cf_api_aud=None,
+            cf_api_client_ids=None,
             admin_email=None,
             github_token=None,
             github_client_id=None,
@@ -981,6 +983,32 @@ def test_parse_cf_access() -> None:
     assert install.parse_cf_worker_aud(" def ") == "def"
     with pytest.raises(install.InstallError, match="--cf-worker-aud: a b: must not contain whitespace"):
         install.parse_cf_worker_aud("a b")
+
+
+def test_dry_run_cf_api() -> None:
+    args = ("--cf-api-aud=abc123", "--cf-api-client-ids= one.access, ,two.access ")
+    status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), *args)
+    assert status == 0, stderr
+    values = env_values(stdout)
+    assert values["SWACTORY_CF_API_AUD"] == "abc123"
+    assert values["SWACTORY_CF_API_CLIENT_IDS"] == "one.access,two.access"
+    env = existing_env() + "SWACTORY_CF_API_AUD=abc123\nSWACTORY_CF_API_CLIENT_IDS=one.access\n"
+    # Kept on upgrades, and removed when given empty.
+    status, stdout, stderr = dry_run(FakeSystem(env_file=env))
+    assert env_values(stdout)["SWACTORY_CF_API_CLIENT_IDS"] == "one.access"
+    status, stdout, stderr = dry_run(FakeSystem(env_file=env), "--cf-api-aud=", "--cf-api-client-ids=")
+    assert status == 0, stderr
+    assert "SWACTORY_CF_API_AUD" not in env_values(stdout)
+    assert "SWACTORY_CF_API_CLIENT_IDS" not in env_values(stdout)
+
+
+def test_parse_cf_api() -> None:
+    assert install.parse_cf_api_aud(" abc ") == "abc"
+    with pytest.raises(install.InstallError, match="--cf-api-aud: a b: must not contain whitespace"):
+        install.parse_cf_api_aud("a b")
+    assert not install.parse_cf_api_client_ids(" , ")
+    with pytest.raises(install.InstallError, match="--cf-api-client-ids: a=b: not a client ID"):
+        install.parse_cf_api_client_ids("one.access,a=b")
 
 
 def test_dry_run_admin_email() -> None:

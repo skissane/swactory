@@ -14,7 +14,9 @@ A software factory: a web controller and workers that run coding agents on GitHu
 ## Layout
 
 - `src/swactory/` is the package.
-  It's a Django project, with its settings in `settings.py`, its URLs in `urls.py` and its API, made with django-ninja, in `api.py`.
+  It's a Django project, with its settings in `settings.py`, its URLs in `urls.py` and its APIs, made with django-ninja, in `api/`.
+  `api/__init__.py` there is the API under `/api/`, which holds the workers' API, and `api/v1.py` the read-only REST API under `/api/v1/`, as netrecon has.
+  `api/registry.py` there decides what the REST API shows of each model, so a new model or field needs an entry there, and credentials never go in a schema.
 - `src/swactory/core/` is its first Django app, which holds the portfolios of repositories, the queue of jobs and the workers that run them.
   Only `jobs.py` there may make a job or change its status, so that every change is checked.
   `github.py` there calls the GitHub API, which must never happen in a transaction, as that stops every other write.

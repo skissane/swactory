@@ -43,8 +43,10 @@ def test_staff_see_a_link_to_the_admin(admin_client: Client) -> None:
 @pytest.mark.usefixtures("user")
 def test_the_pages_link_to_the_api_docs(client: Client) -> None:
     client.login(username="simon", password="a password only for the tests")
-    assert 'href="/api/docs"' in client.get("/").content.decode()
-    docs = client.get("/api/docs").content.decode()
-    assert "static/ninja/swagger-ui-bundle.js" in docs
-    # Nothing comes from another site.
-    assert "https://" not in docs
+    # The REST API's docs, which link to the workers' API's.
+    assert 'href="/api/v1/docs"' in client.get("/").content.decode()
+    for url in ("/api/v1/docs", "/api/docs"):
+        docs = client.get(url).content.decode()
+        assert "static/ninja/swagger-ui-bundle.js" in docs
+        # Nothing comes from another site.
+        assert "https://" not in docs

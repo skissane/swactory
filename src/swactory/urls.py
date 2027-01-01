@@ -5,6 +5,7 @@ from django.contrib.auth.views import LoginView
 from django.urls import URLPattern, URLResolver, path
 
 from swactory.api import api
+from swactory.api import v1 as api_v1
 from swactory.core import dashboard_views, upgrade_views, views
 from swactory.core.health import healthz
 
@@ -57,5 +58,7 @@ urlpatterns: list[URLPattern | URLResolver] = [
     # The admin's own logout would leave Cloudflare Access to log the person straight back in.
     path("admin/logout/", views.LogoutView.as_view()),
     path("admin/", admin.site.urls),
+    # Before the workers' API, whose own paths are under /api/ too.
+    path("api/v1/", api_v1.api.urls),
     path("api/", api.urls),
 ]
