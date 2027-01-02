@@ -1,7 +1,7 @@
 # The controller's image. Workers run on their machines directly.
 FROM ghcr.io/astral-sh/uv:0.13.7 AS uv
 
-FROM python:3.14-slim AS builder
+FROM python:3.15-slim AS builder
 
 COPY --from=uv /uv /uvx /bin/
 
@@ -21,7 +21,7 @@ RUN SWACTORY_STATIC_ROOT=/app/staticfiles SWACTORY_SECRET_KEY_FILE=/tmp/secret_k
     .venv/bin/python manage.py collectstatic --noinput \
     && rm /tmp/secret_key
 
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 # Links the image CI pushes to GHCR to this repository.
 LABEL org.opencontainers.image.source="https://github.com/skissane/swactory"
